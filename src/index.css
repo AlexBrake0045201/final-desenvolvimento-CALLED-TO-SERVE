@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #0e1116;
+  }
+}
+
+.font-display {
+  font-family: 'Oswald', sans-serif;
+}
+
+.font-notebook-serif {
+  font-family: 'Lora', Georgia, serif;
+}
+
+.font-handwriting {
+  font-family: 'Caveat', 'Lora', cursive;
+}
+
+.notebook-leather {
+  background:
+    radial-gradient(circle at 20% 18%, rgba(255, 224, 185, 0.06), transparent 45%),
+    radial-gradient(circle at 82% 84%, rgba(0, 0, 0, 0.28), transparent 52%),
+    linear-gradient(155deg, #2d1e17 0%, #20140f 52%, #170e0a 100%);
+  box-shadow:
+    0 30px 70px rgba(0, 0, 0, 0.78),
+    0 6px 18px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 232, 198, 0.14),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.notebook-page-left {
+  background:
+    linear-gradient(to left, rgba(60, 42, 24, 0.24) 0px, rgba(60, 42, 24, 0.08) 18px, rgba(60, 42, 24, 0.015) 42px, transparent 72px),
+    linear-gradient(180deg, rgba(255, 250, 238, 0.45) 0%, rgba(232, 217, 188, 0.22) 100%),
+    #f3ebd8;
+  box-shadow:
+    -3px 2px 0 #dfd3b8,
+    -6px 4px 0 #cbbe9f,
+    -9px 6px 12px rgba(0, 0, 0, 0.34);
+}
+
+.notebook-page-right {
+  background:
+    linear-gradient(to right, rgba(60, 42, 24, 0.26) 0px, rgba(60, 42, 24, 0.09) 18px, rgba(60, 42, 24, 0.015) 42px, transparent 72px),
+    linear-gradient(180deg, rgba(255, 250, 238, 0.45) 0%, rgba(232, 217, 188, 0.22) 100%),
+    #f2ead6;
+  box-shadow:
+    3px 2px 0 #dfd3b8,
+    6px 4px 0 #cbbe9f,
+    9px 6px 12px rgba(0, 0, 0, 0.34);
+}
+
+.notebook-spread-paper {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(255, 252, 244, 0.55) 0%, transparent 65%),
+    linear-gradient(180deg, rgba(255, 250, 238, 0.42) 0%, rgba(230, 215, 186, 0.24) 100%),
+    #f4ecda;
+  box-shadow:
+    0 2px 0 #dfd3b8,
+    0 4px 0 #cbbe9f,
+    0 8px 18px rgba(0, 0, 0, 0.4);
+}
+
+.notebook-ruled-lines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 23px,
+    rgba(116, 95, 68, 0.14) 23px,
+    rgba(116, 95, 68, 0.14) 24px
+  );
+}
+
+.notebook-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+
+.notebook-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.notebook-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(110, 86, 58, 0.28);
+  border-radius: 3px;
+}
+
+.notebook-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(110, 86, 58, 0.46);
+}
+
+@keyframes notebookEnter {
+  0% {
+    opacity: 0;
+    transform: perspective(1500px) rotateX(6deg) translateY(18px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1500px) rotateX(0deg) translateY(0px) scale(1);
+  }
+}
+
+@keyframes notebookExit {
+  0% {
+    opacity: 1;
+    transform: perspective(1500px) rotateX(0deg) translateY(0px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1500px) rotateX(4deg) translateY(14px) scale(0.96);
+  }
+}
+
+@keyframes flipNextLeaf {
+  0% {
+    opacity: 0.96;
+    transform: perspective(1400px) rotateY(0deg);
+  }
+  45% {
+    opacity: 0.94;
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(-165deg);
+  }
+}
+
+@keyframes flipPrevLeaf {
+  0% {
+    opacity: 0.96;
+    transform: perspective(1400px) rotateY(0deg);
+  }
+  45% {
+    opacity: 0.94;
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(165deg);
+  }
+}
+
+.animate-notebook-enter {
+  animation: notebookEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-notebook-exit {
+  animation: notebookExit 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-flip-next {
+  transform-origin: left center;
+  animation: flipNextLeaf 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-flip-prev {
+  transform-origin: right center;
+  animation: flipPrevLeaf 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-notebook-enter,
+  .animate-notebook-exit,
+  .animate-flip-next,
+  .animate-flip-prev {
+    animation-duration: 0.01ms !important;
+  }
+}
+

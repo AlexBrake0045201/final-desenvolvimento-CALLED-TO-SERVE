@@ -1,0 +1,6 @@
+{
+  "name": "Called to Serve",
+  "description": "Protótipo 3D em Three.js inspirado em GTA San Andreas, ambientado em um bairro de São Paulo com dois missionários em terceira pessoa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Armchair,
   ArrowDown,
   ArrowUp,
   Bike,
-  BookOpen,
+  Church,
   DoorOpen,
   Eye,
   Hand,
@@ -15,8 +16,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { InteractionKind } from '../game/engine';
-import { CameraPerspective } from '../game/types';
+import { InteractionKind, PrayerUiState } from '../game/engine';
+import { CameraPerspective, SceneMode } from '../game/types';
+import { MentalPrayerButton } from './MentalPrayerButton';
 
 interface TouchControlsProps {
   nearBike: boolean;
@@ -24,10 +26,13 @@ interface TouchControlsProps {
   isTransitioning: boolean;
   nearInteractable: InteractionKind;
   nearDoorIsHome?: boolean;
+  sceneMode?: SceneMode;
   cameraMode: CameraPerspective;
   focusZoom: boolean;
   photoModeActive: boolean;
   paused: boolean;
+  prayerUi: PrayerUiState;
+  spiritLevel: number;
   onMove: (x: number, y: number) => void;
   onCameraDelta: (dx: number, dy: number) => void;
   onSprintChange: (active: boolean) => void;
@@ -37,6 +42,7 @@ interface TouchControlsProps {
   onCycleCamera: () => void;
   onFocusZoomChange: (active: boolean) => void;
   onDroneVerticalChange: (v: number) => void;
+  onMentalPrayer: () => void;
 }
 
 interface StickVisualState {
@@ -55,10 +61,13 @@ export function TouchControls({
   isTransitioning,
   nearInteractable,
   nearDoorIsHome = false,
+  sceneMode = 'outdoor',
   cameraMode,
   focusZoom,
   photoModeActive,
   paused,
+  prayerUi,
+  spiritLevel,
   onMove,
   onCameraDelta,
   onSprintChange,
@@ -68,6 +77,7 @@ export function TouchControls({
   onCycleCamera,
   onFocusZoomChange,
   onDroneVerticalChange,
+  onMentalPrayer,
 }: TouchControlsProps) {
   const leftZoneRef = useRef<HTMLDivElement | null>(null);
   const joystickPointerIdRef = useRef<number | null>(null);
@@ -230,30 +240,36 @@ export function TouchControls({
     cameraPointerIdRef.current = null;
   };
 
-  const canToggleBike = (nearBike || isRidingBike) && !isTransitioning && !photoModeActive;
+  const canToggleBike =
+    sceneMode === 'outdoor' && (nearBike || isRidingBike) && !isTransitioning && !photoModeActive;
   const interactHighlight = nearInteractable !== null && !photoModeActive;
   const interactLabel =
     nearInteractable === 'bike'
       ? 'Montar'
       : nearInteractable === 'pedestrian'
         ? 'Falar'
-        : nearInteractable === 'house'
-          ? nearDoorIsHome
-            ? 'Casa'
-            : 'Bater'
-          : nearInteractable === 'companion'
-            ? 'Santos'
-            : 'Agenda';
+        : nearInteractable === 'chapel'
+          ? 'Capela'
+          : nearInteractable === 'chair'
+            ? 'Sentar'
+            : nearInteractable === 'house'
+              ? nearDoorIsHome
+                ? 'Casa'
+                : 'Entrar'
+              : nearInteractable === 'companion'
+                ? 'Santos'
+                : 'Interagir';
 
   const renderInteractIcon = () => {
-    if (nearInteractable === 'bike') return <Bike className="w-5 h-5" />;
-    if (nearInteractable === 'pedestrian') return <MessageCircle className="w-5 h-5" />;
+    if (nearInteractable === 'bike') return <Bike className="w-6 h-6" />;
+    if (nearInteractable === 'pedestrian') return <MessageCircle className="w-6 h-6" />;
+    if (nearInteractable === 'chapel') return <Church className="w-6 h-6" />;
+    if (nearInteractable === 'chair') return <Armchair className="w-6 h-6" />;
     if (nearInteractable === 'house') {
-      return nearDoorIsHome ? <Home className="w-5 h-5" /> : <DoorOpen className="w-5 h-5" />;
+      return nearDoorIsHome ? <Home className="w-6 h-6" /> : <DoorOpen className="w-6 h-6" />;
     }
-    if (nearInteractable === 'companion') return <MessageCircle className="w-5 h-5" />;
-    if (nearInteractable === null) return <BookOpen className="w-5 h-5" />;
-    return <Hand className="w-5 h-5" />;
+    if (nearInteractable === 'companion') return <MessageCircle className="w-6 h-6" />;
+    return <Hand className="w-6 h-6" />;
   };
 
   return (
@@ -289,8 +305,8 @@ export function TouchControls({
       >
         {/* Resting translucent guide ring when idle */}
         {!stickVisual.active && (
-          <div className="pointer-events-none absolute bottom-6 left-6 h-24 w-24 rounded-full border border-white/18 bg-[#12161d]/25 flex items-center justify-center">
-            <div className="h-9 w-9 rounded-full border border-white/25 bg-white/12" />
+          <div className="pointer-events-none absolute bottom-6 left-6 h-24 w-24 rounded-full border border-[#e8c678]/35 bg-[#12161d]/38 flex items-center justify-center shadow-lg">
+            <div className="h-9 w-9 rounded-full border border-[#f4efe4]/35 bg-[#e8c678]/28" />
           </div>
         )}
 
@@ -360,14 +376,50 @@ export function TouchControls({
           onPointerDown={(e) => e.stopPropagation()}
           className="pointer-events-auto absolute right-4 bottom-4 z-20 flex items-end gap-2.5 touch-none"
         >
-          {/* Camera Perspective & Hold-to-Zoom Focus column */}
-          <div className="flex flex-col items-center gap-2.5">
+          {/* Utility column: Camera Perspective, Hold-to-Zoom Focus, and Brake when riding */}
+          <div className="flex flex-col items-center gap-2">
+            {isRidingBike && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setBrakeHeld(true);
+                  onBrakeChange(true);
+                }}
+                onPointerUp={() => {
+                  setBrakeHeld(false);
+                  onBrakeChange(false);
+                }}
+                onPointerCancel={() => {
+                  setBrakeHeld(false);
+                  onBrakeChange(false);
+                }}
+                onPointerLeave={() => {
+                  if (brakeHeld) {
+                    setBrakeHeld(false);
+                    onBrakeChange(false);
+                  }
+                }}
+                aria-label="Frear bicicleta"
+                className={`flex flex-col h-11 w-11 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
+                  brakeHeld
+                    ? 'border-[#e8c678] bg-[#e8c678]/30 text-white'
+                    : 'border-white/22 bg-[#12161d]/76 text-[#f4efe4]'
+                }`}
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span className="mt-0.5 text-[8px] font-semibold uppercase tracking-wide">
+                  Freio
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={onCycleCamera}
               aria-label="Alternar perspectiva da câmera"
-              className="flex flex-col h-12 w-12 items-center justify-center rounded-full border border-white/22 bg-[#12161d]/76 text-[#f4efe4] transition-transform active:scale-95 shadow-lg"
+              className="flex flex-col h-11 w-11 items-center justify-center rounded-full border border-white/22 bg-[#12161d]/76 text-[#f4efe4] transition-transform active:scale-95 shadow-lg"
             >
               <Eye className="w-4 h-4 text-[#e8c678]" />
               <span className="mt-0.5 text-[8px] font-semibold uppercase tracking-wide">
@@ -422,7 +474,7 @@ export function TouchControls({
                 onFocusZoomChange(false);
               }}
               aria-label="Segurar para focar zoom"
-              className={`flex flex-col h-12 w-12 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
+              className={`flex flex-col h-11 w-11 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
                 zoomHeld || focusZoom
                   ? 'border-[#e8c678] bg-[#e8c678]/32 text-white'
                   : 'border-white/22 bg-[#12161d]/76 text-[#f4efe4]'
@@ -435,43 +487,15 @@ export function TouchControls({
             </button>
           </div>
 
-          {/* Secondary column: Brake (when riding) + Bicycle mount/dismount */}
+          {/* Secondary column: Large Mental Prayer button + Bicycle mount/dismount */}
           <div className="flex flex-col items-center gap-3">
-            {isRidingBike && (
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  setBrakeHeld(true);
-                  onBrakeChange(true);
-                }}
-                onPointerUp={() => {
-                  setBrakeHeld(false);
-                  onBrakeChange(false);
-                }}
-                onPointerCancel={() => {
-                  setBrakeHeld(false);
-                  onBrakeChange(false);
-                }}
-                onPointerLeave={() => {
-                  if (brakeHeld) {
-                    setBrakeHeld(false);
-                    onBrakeChange(false);
-                  }
-                }}
-                aria-label="Frear bicicleta"
-                className={`flex flex-col h-13 w-13 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
-                  brakeHeld
-                    ? 'border-[#e8c678] bg-[#e8c678]/30 text-white'
-                    : 'border-white/22 bg-[#12161d]/72 text-[#f4efe4]'
-                }`}
-              >
-                <Square className="w-4 h-4" />
-                <span className="mt-0.5 text-[9px] font-semibold uppercase tracking-wide">
-                  Freio
-                </span>
-              </button>
-            )}
+            <MentalPrayerButton
+              prayerUi={prayerUi}
+              spiritLevel={spiritLevel}
+              compact={false}
+              showShortcutBadge={false}
+              onTrigger={onMentalPrayer}
+            />
 
             <button
               type="button"
@@ -492,17 +516,17 @@ export function TouchControls({
             </button>
           </div>
 
-          {/* Primary column: Interact + Sprint / Pedal */}
+          {/* Primary column: Large Interact + Sprint / Pedal */}
           <div className="flex flex-col items-center gap-3">
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={onInteract}
               aria-label={`Interagir: ${interactLabel}`}
-              className={`flex flex-col h-14 w-14 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
+              className={`flex flex-col h-16 w-16 items-center justify-center rounded-full border transition-transform active:scale-95 shadow-lg ${
                 interactHighlight
-                  ? 'border-[#e8c678] bg-[#e8c678]/25 text-[#f9eed2]'
-                  : 'border-white/22 bg-[#12161d]/72 text-[#d8d2c5]'
+                  ? 'border-[#e8c678] bg-[#e8c678]/28 text-[#f9eed2]'
+                  : 'border-white/26 bg-[#12161d]/78 text-[#f4efe4]'
               }`}
             >
               {renderInteractIcon()}

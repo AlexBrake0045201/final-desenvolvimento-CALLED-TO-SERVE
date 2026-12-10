@@ -9,7 +9,12 @@ import {
 } from './accessories';
 import { CyclingTargetsWorld } from './bicycle';
 import { ResourceTracker } from './core/ResourceTracker';
-import { applyCyclingPose, collectCyclingBoneRig, CyclingBoneRig } from './cyclingPose';
+import {
+  applyCyclingPose,
+  applySeatedPose,
+  collectCyclingBoneRig,
+  CyclingBoneRig,
+} from './cyclingPose';
 import { FootIKSolver, FootSide } from './footIK';
 import { applySkinSssAndAoShader } from './materials/characterShaders';
 import {
@@ -17,6 +22,7 @@ import {
   getCachedContactShadowMaterial,
   getSharedUniformPbrPack,
 } from './materials/pbrCache';
+import { MentalPrayerAura } from './mentalPrayerAura';
 import {
   bakeCompanionEyeTexture,
   bakeCompanionGarmentPbr,
@@ -141,12 +147,12 @@ function sampleCanvasSkinHex(canvasSource: CanvasImageSource | undefined): numbe
   if (!canvasSource || typeof document === 'undefined') return 0xc89578;
   try {
     const c = document.createElement('canvas');
-    c.width = 1024;
-    c.height = 1024;
-    const ctx = c.getContext('2d');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
     if (!ctx) return 0xc89578;
-    ctx.drawImage(canvasSource, 0, 0, 1024, 1024);
-    const px = ctx.getImageData(185, 205, 1, 1).data;
+    ctx.drawImage(canvasSource, 0, 0, 512, 512);
+    const px = ctx.getImageData(92, 102, 1, 1).data;
     return ((px[0] << 16) | (px[1] << 8) | px[2]) >>> 0;
   } catch {
     return 0xc89578;
@@ -292,6 +298,7 @@ export interface MissionaryActorConfig extends MissionaryUniformOptions {
   initialZ: number;
   initialYaw: number;
   useIdleVariation?: boolean;
+  mobileLite?: boolean;
   onFootstep?: (isRunning: boolean, foot: FootSide, worldX: number, worldZ: number) => void;
 }
 
@@ -316,7 +323,9 @@ export class MissionaryActor {
   public isGrounded = true;
   public locomotionState: LocomotionState = 'idle';
   public isRidingBike = false;
+  public isSeated = false;
   public cyclingTargets: CyclingTargetsWorld | null = null;
+  private seatHeight = 0.46;
 
   private prevYaw: number;
   private prevSpeed = 0;
@@ -349,7 +358,7 @@ export class MissionaryActor {
   private blinkActive = false;
   private blinkProgress = 0;
   private playerEyelids: PlayerEyelidsRig | null = null;
-  private playerHeadMat: THREE.MeshPhysicalMaterial | null = null;
+  private playerHeadMat: THREE.MeshPhysicalMaterial | THREE.MeshLambertMaterial | null = null;
   private headBone: THREE.Object3D | null = null;
   private companionMorphMeshes: Array<{ mesh: THREE.Mesh; eyesClosedIdx: number }> = [];
 
@@ -357,6 +366,7 @@ export class MissionaryActor {
   private rightEyeBone: THREE.Object3D | null = null;
   private shirtAndTieRig: MissionaryShirtAndTieRig | null = null;
   private backpackRig: MissionaryBackpackRig | null = null;
+  private prayerAura: MentalPrayerAura | null = null;
 
   private onFootstep?: (isRunning: boolean, foot: FootSide, worldX: number, worldZ: number) => void;
   private idleActions: THREE.AnimationAction[] = [];
@@ -403,87 +413,175 @@ export class MissionaryActor {
     let spine2Bone: THREE.Object3D | null = null;
     let headBone: THREE.Object3D | null = null;
 
-    if (config.variant === 'player') {
-      // Single-atlas model (missionary_base.glb) -> multi-zone MeshPhysicalMaterial
-      let origDiffuseImage: CanvasImageSource | null = null;
-      let origNormalImage: CanvasImageSource | null = null;
-      let fallbackNormal: THREE.Texture | null = null;
+    const mobileLite = Boolean(config.mobileLite);
 
-      this.model.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.isMesh && mesh.material) {
-          const mat = (Array.isArray(mesh.material)
-            ? mesh.material[0]
-            : mesh.material) as THREE.MeshStandardMaterial;
-          if (mat.map?.image) origDiffuseImage = mat.map.image as CanvasImageSource;
-          if (mat.normalMap) {
-            fallbackNormal = mat.normalMap;
-            if (mat.normalMap.image) {
-              origNormalImage = mat.normalMap.image as CanvasImageSource;
+    if (config.variant === 'player') {
+      if (mobileLite) {
+        let origDiffuseMap: THREE.Texture | null = null;
+        this.model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh && mesh.material && !origDiffuseMap) {
+            const mat = (Array.isArray(mesh.material)
+              ? mesh.material[0]
+              : mesh.material) as THREE.MeshStandardMaterial;
+            if (mat.map) origDiffuseMap = mat.map;
+          }
+        });
+
+        const playerMat = new THREE.MeshLambertMaterial({
+          map: origDiffuseMap,
+          color: 0xffffff,
+        });
+        this.disposables.push(() => playerMat.dispose());
+
+        const playerHeadMat = playerMat.clone();
+        this.playerHeadMat = playerHeadMat;
+        this.disposables.push(() => playerHeadMat.dispose());
+
+        this.model.traverse((child) => {
+          if (child.name === 'Spine2') spine2Bone = child;
+          if (child.name === 'Head') {
+            headBone = child;
+            this.headBone = child;
+          }
+          if (child.name === 'LeftEye') this.leftEyeBone = child;
+          if (child.name === 'RightEye') this.rightEyeBone = child;
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh) {
+            const skMesh = mesh as THREE.SkinnedMesh;
+            if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
+              this.disposables.push(() => skMesh.geometry.dispose());
+              mesh.material = [playerMat, playerHeadMat];
+            } else {
+              mesh.material = playerMat;
+            }
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            mesh.frustumCulled = false;
+          }
+        });
+      } else {
+        // Single-atlas model (missionary_base.glb) -> multi-zone MeshPhysicalMaterial (PC)
+        let origDiffuseImage: CanvasImageSource | null = null;
+        let origNormalImage: CanvasImageSource | null = null;
+        let fallbackNormal: THREE.Texture | null = null;
+
+        this.model.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh && mesh.material) {
+            const mat = (Array.isArray(mesh.material)
+              ? mesh.material[0]
+              : mesh.material) as THREE.MeshStandardMaterial;
+            if (mat.map?.image) origDiffuseImage = mat.map.image as CanvasImageSource;
+            if (mat.normalMap) {
+              fallbackNormal = mat.normalMap;
+              if (mat.normalMap.image) {
+                origNormalImage = mat.normalMap.image as CanvasImageSource;
+              }
             }
           }
+        });
+
+        const charAtlasSize = maxAnisotropy <= 2 ? 512 : 1024;
+        const atlasSet = origDiffuseImage
+          ? bakePlayerPbrAtlases(origDiffuseImage, origNormalImage, maxAnisotropy, charAtlasSize)
+          : null;
+        if (atlasSet) this.disposables.push(() => atlasSet.dispose());
+
+        const playerMat = new THREE.MeshPhysicalMaterial({
+          map: atlasSet?.map ?? null,
+          normalMap: atlasSet?.normalMap ?? fallbackNormal,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughness: atlasSet ? 1.0 : 0.88,
+          roughnessMap: atlasSet?.roughnessMap ?? null,
+          metalness: 0.02,
+          clearcoat: atlasSet ? 1.0 : 0.0,
+          clearcoatRoughness: 0.07,
+          clearcoatMap: atlasSet?.clearcoatMap ?? null,
+          sheen: 0.35,
+          sheenRoughness: 0.70,
+          sheenColor: new THREE.Color(0xe6eaf2),
+          sheenColorMap: atlasSet?.sheenColorMap ?? null,
+          envMapIntensity: 0.46,
+        });
+        applySkinSssAndAoShader(playerMat, { isPlayerAtlas: true });
+        this.disposables.push(() => playerMat.dispose());
+
+        const playerHeadMat = playerMat.clone();
+        applySkinSssAndAoShader(playerHeadMat, { isPlayerAtlas: true });
+        this.playerHeadMat = playerHeadMat;
+        this.disposables.push(() => playerHeadMat.dispose());
+
+        this.model.traverse((child) => {
+          if (child.name === 'Spine2') spine2Bone = child;
+          if (child.name === 'Head') {
+            headBone = child;
+            this.headBone = child;
+          }
+          if (child.name === 'LeftEye') this.leftEyeBone = child;
+          if (child.name === 'RightEye') this.rightEyeBone = child;
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh) {
+            const skMesh = mesh as THREE.SkinnedMesh;
+            if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
+              this.disposables.push(() => skMesh.geometry.dispose());
+              mesh.material = [playerMat, playerHeadMat];
+            } else {
+              mesh.material = playerMat;
+            }
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.frustumCulled = false;
+          }
+        });
+
+        if (headBone) {
+          const lidHex = sampleCanvasSkinHex(atlasSet?.map.image as CanvasImageSource | undefined);
+          this.playerEyelids = attachPlayerEyelids(headBone, lidHex);
+          this.disposables.push(() => this.playerEyelids?.dispose());
         }
-      });
-
-      const atlasSet = origDiffuseImage
-        ? bakePlayerPbrAtlases(origDiffuseImage, origNormalImage, maxAnisotropy)
-        : null;
-      if (atlasSet) this.disposables.push(() => atlasSet.dispose());
-
-      const playerMat = new THREE.MeshPhysicalMaterial({
-        map: atlasSet?.map ?? null,
-        normalMap: atlasSet?.normalMap ?? fallbackNormal,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: atlasSet ? 1.0 : 0.88,
-        roughnessMap: atlasSet?.roughnessMap ?? null,
-        metalness: 0.02,
-        clearcoat: atlasSet ? 1.0 : 0.0,
-        clearcoatRoughness: 0.07,
-        clearcoatMap: atlasSet?.clearcoatMap ?? null,
-        sheen: 0.35,
-        sheenRoughness: 0.70,
-        sheenColor: new THREE.Color(0xe6eaf2),
-        sheenColorMap: atlasSet?.sheenColorMap ?? null,
-        envMapIntensity: 0.46,
-      });
-      applySkinSssAndAoShader(playerMat, { isPlayerAtlas: true });
-      this.disposables.push(() => playerMat.dispose());
-
-      const playerHeadMat = playerMat.clone();
-      applySkinSssAndAoShader(playerHeadMat, { isPlayerAtlas: true });
-      this.playerHeadMat = playerHeadMat;
-      this.disposables.push(() => playerHeadMat.dispose());
-
+      }
+    } else if (mobileLite) {
+      // Mobile Lite modular companion: lightweight MeshLambertMaterial with original GLB albedo
       this.model.traverse((child) => {
         if (child.name === 'Spine2') spine2Bone = child;
-        if (child.name === 'Head') {
-          headBone = child;
-          this.headBone = child;
-        }
+        if (child.name === 'Head') headBone = child;
         if (child.name === 'LeftEye') this.leftEyeBone = child;
         if (child.name === 'RightEye') this.rightEyeBone = child;
-        const mesh = child as THREE.Mesh;
-        if (mesh.isMesh) {
-          const skMesh = mesh as THREE.SkinnedMesh;
-          if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
-            this.disposables.push(() => skMesh.geometry.dispose());
-            mesh.material = [playerMat, playerHeadMat];
-          } else {
-            mesh.material = playerMat;
-          }
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          mesh.frustumCulled = false;
-        }
-      });
 
-      if (headBone) {
-        const lidHex = sampleCanvasSkinHex(atlasSet?.map.image as CanvasImageSource | undefined);
-        this.playerEyelids = attachPlayerEyelids(headBone, lidHex);
-        this.disposables.push(() => this.playerEyelids?.dispose());
-      }
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.material) return;
+
+        const eyesClosedIdx = mesh.morphTargetDictionary?.['eyesClosed'];
+        if (typeof eyesClosedIdx === 'number' && mesh.morphTargetInfluences) {
+          this.companionMorphMeshes.push({ mesh, eyesClosedIdx });
+        }
+
+        const origMat = (Array.isArray(mesh.material)
+          ? mesh.material[0]
+          : mesh.material) as THREE.MeshStandardMaterial;
+
+        const mName = mesh.name;
+        const tintColor =
+          mName === 'Wolf3D_Outfit_Top'
+            ? 0xf4f6f9
+            : mName === 'Wolf3D_Outfit_Bottom'
+              ? 0x262d3a
+              : origMat.color
+                ? origMat.color.clone()
+                : 0xffffff;
+        const newMat = new THREE.MeshLambertMaterial({
+          map: origMat.map ?? null,
+          color: tintColor,
+        });
+        this.disposables.push(() => newMat.dispose());
+        mesh.material = newMat;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.frustumCulled = false;
+      });
     } else {
-      // Multi-part modular human model (missionary_companion.glb) -> dedicated PBR materials per part
+      // Multi-part modular human model (missionary_companion.glb) -> dedicated PBR materials per part (PC)
       const uniformPbr = getSharedUniformPbrPack(resourceTracker, maxAnisotropy);
       if (!resourceTracker) {
         this.disposables.push(
@@ -552,7 +650,9 @@ export class MissionaryActor {
             envMapIntensity: 1.45,
           });
         } else if (mName === 'Wolf3D_Outfit_Top') {
-          const shirtMaps = origImg ? bakeCompanionShirtPbr(origImg, maxAnisotropy) : null;
+          const shirtMaps = origImg
+            ? bakeCompanionShirtPbr(origImg, maxAnisotropy, maxAnisotropy <= 2 ? 512 : 1024)
+            : null;
           if (shirtMaps) this.disposables.push(() => shirtMaps.dispose());
           newMat = new THREE.MeshPhysicalMaterial({
             map: shirtMaps?.map ?? origMat.map ?? null,
@@ -647,6 +747,12 @@ export class MissionaryActor {
     }
 
     this.root.add(this.model);
+
+    if (config.variant === 'player') {
+      this.prayerAura = new MentalPrayerAura();
+      this.root.add(this.prayerAura.group);
+      this.disposables.push(() => this.prayerAura?.dispose());
+    }
 
     // Grounded Multiplicative Contact Shadows: broad torso shadow + dynamic per-foot patches
     const makeShadowQuad = (key: string, w: number, h: number): THREE.BufferGeometry => {
@@ -866,6 +972,7 @@ export class MissionaryActor {
       this.playerHeadMat.visible = !active;
     }
     this.playerEyelids?.setForceHidden(active);
+    this.prayerAura?.setFirstPersonHidden(active);
   }
 
   public getEyeWorldPosition(out: THREE.Vector3): boolean {
@@ -967,6 +1074,34 @@ export class MissionaryActor {
     this.mixer.update(0);
   }
 
+  public setSeatedMode(active: boolean, seatHeight = 0.46): void {
+    this.isSeated = active;
+    this.seatHeight = seatHeight;
+    if (!active) {
+      this.contactShadow.visible = true;
+      this.footIK.reset();
+      if (this.cyclingRig.hips) {
+        this.cyclingRig.hips.position.copy(this.hipsRestPos);
+      }
+      this.model.rotation.z = 0;
+      this.weights = { idle: 1, walk: 0, run: 0 };
+      for (let i = 0; i < this.idleActions.length; i++) {
+        this.idleActions[i].setEffectiveWeight(i === this.activeIdleIdx ? 1 : 0);
+      }
+      this.walkAction.setEffectiveWeight(0);
+      this.runAction.setEffectiveWeight(0);
+      this.mixer.update(0);
+    } else {
+      this.isRidingBike = false;
+      this.cyclingTargets = null;
+      this.leftFootShadow.visible = false;
+      this.rightFootShadow.visible = false;
+      this.contactShadow.visible = true;
+      this.contactShadow.position.y = 0.012;
+      this.model.rotation.z = 0;
+    }
+  }
+
   private currentRunningStep = false;
   private readonly handleFootIKStrike = (foot: 'left' | 'right', wx: number, wz: number): void => {
     this.onFootstep?.(this.currentRunningStep, foot, wx, wz);
@@ -1037,6 +1172,29 @@ export class MissionaryActor {
         bikeBounce,
         this.smoothedAccel
       );
+      return;
+    }
+
+    if (this.isSeated) {
+      this.locomotionState = 'idle';
+      this.contactShadow.visible = true;
+      this.contactShadow.position.y = 0.012;
+      this.leftFootShadow.visible = false;
+      this.rightFootShadow.visible = false;
+      this.model.rotation.z = 0;
+      this.leanAngle = 0;
+      this.idleCrossfadeTimer = 0;
+      for (let i = 0; i < this.idleActions.length; i++) {
+        this.idleActions[i].setEffectiveWeight(i === this.activeIdleIdx ? 1 : 0);
+      }
+      this.walkAction.setEffectiveWeight(0);
+      this.runAction.setEffectiveWeight(0);
+      this.mixer.update(dt);
+      this.syncTransform();
+      applySeatedPose(this.cyclingRig, this.root, this.seatHeight, elapsed);
+      this.applyHeadLookAt(dt, lookTarget, 0.9, turnIntentYaw);
+      this.shirtAndTieRig?.updateTieSway(dt, 0, 0, 0, 0);
+      this.backpackRig?.updateBackpackSway(dt, 0, 0, 0);
       return;
     }
 
@@ -1273,6 +1431,10 @@ export class MissionaryActor {
       horizontalSpeed
     );
     this.backpackRig?.updateBackpackSway(dt, horizontalSpeed, gaitPhase, this.smoothedAccel);
+  }
+
+  public updatePrayerAura(dt: number, isPraying: boolean): void {
+    this.prayerAura?.update(dt, isPraying, this.isRidingBike, this.root, this.headBone);
   }
 
   public syncTransform(): void {

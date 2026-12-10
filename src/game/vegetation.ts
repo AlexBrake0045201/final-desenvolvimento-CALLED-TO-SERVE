@@ -112,13 +112,17 @@ export function createFoliageAtlasTexture(
   maxAniso: number,
   withBlossoms = false
 ): THREE.CanvasTexture {
-  const size = 1024;
-  const half = size / 2;
+  const size = maxAniso <= 2 ? 512 : 1024;
+  const scale = size / 1024;
+  const half = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
+  if (scale !== 1) {
+    ctx.scale(scale, scale);
+  }
   const rand = mulberry32(withBlossoms ? 9123 : 4821);
 
   // Q0: Canvas top-left (Broad tropical leaf sprig)
@@ -1287,13 +1291,13 @@ export interface SharedVegetationAssets {
   sharedSunUniform: SharedVegetationSunUniform;
   foliageGreenTex: THREE.CanvasTexture;
   foliageBlossomTex: THREE.CanvasTexture;
-  barkTex: { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture };
-  barkMat: THREE.MeshStandardMaterial;
-  sibiFoliage: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial };
-  oitiFoliage: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial };
-  ipeFoliage: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial };
-  palmFoliage: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial };
-  shrubFoliage: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial };
+  barkTex: { map: THREE.CanvasTexture | null; normalMap: THREE.CanvasTexture | null };
+  barkMat: THREE.Material;
+  sibiFoliage: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null };
+  oitiFoliage: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null };
+  ipeFoliage: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null };
+  palmFoliage: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null };
+  shrubFoliage: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null };
   sibiGeo: TreeSpeciesArchetype;
   oitiGeo: TreeSpeciesArchetype;
   ipeGeo: TreeSpeciesArchetype;
@@ -1301,7 +1305,7 @@ export interface SharedVegetationAssets {
   shrubGeoA: THREE.BufferGeometry;
   shrubGeoB: THREE.BufferGeometry;
   grassTuftGeo: THREE.BufferGeometry;
-  grassTuftMat: THREE.MeshStandardMaterial;
+  grassTuftMat: THREE.Material;
   disposeIfStandalone: () => void;
 }
 
@@ -1310,7 +1314,8 @@ const windUniformByTracker = new WeakMap<ResourceTracker, { value: number }>();
 export function acquireSharedVegetationAssets(
   tracker: ResourceTracker | undefined,
   maxAnisotropy: number,
-  castShadows: boolean
+  castShadows: boolean,
+  mobileLite = false
 ): SharedVegetationAssets {
   let sharedWindUniform: { value: number };
   let sharedSunUniform: SharedVegetationSunUniform;
@@ -1341,11 +1346,13 @@ export function acquireSharedVegetationAssets(
     tracker ? tracker.getOrCreateMaterial(key, factory) : factory();
 
   const foliageGreenTex = getTex('veg:foliage-green', () =>
-    createFoliageAtlasTexture(maxAnisotropy, false)
+    createFoliageAtlasTexture(mobileLite ? 1 : maxAnisotropy, false)
   );
-  const foliageBlossomTex = getTex('veg:foliage-blossom', () =>
-    createFoliageAtlasTexture(maxAnisotropy, true)
-  );
+  const foliageBlossomTex = mobileLite
+    ? foliageGreenTex
+    : getTex('veg:foliage-blossom', () =>
+        createFoliageAtlasTexture(maxAnisotropy, true)
+      );
 
   let createdBarkPair: { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } | null = null;
   const ensureBarkPair = () => {
@@ -1354,20 +1361,27 @@ export function acquireSharedVegetationAssets(
     }
     return createdBarkPair;
   };
-  const barkMap = getTex('veg:bark-map', () => ensureBarkPair().map);
-  const barkNormalMap = getTex('veg:bark-normal', () => ensureBarkPair().normalMap);
+  const barkMap = mobileLite ? null : getTex('veg:bark-map', () => ensureBarkPair().map);
+  const barkNormalMap = mobileLite
+    ? null
+    : getTex('veg:bark-normal', () => ensureBarkPair().normalMap);
   const barkTex = { map: barkMap, normalMap: barkNormalMap };
 
-  const barkMat = getMat('veg:bark-mat', () =>
-    new THREE.MeshStandardMaterial({
-      map: barkTex.map,
-      normalMap: barkTex.normalMap,
-      normalScale: new THREE.Vector2(1.35, 1.35),
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.0,
-      envMapIntensity: 0.42,
-    })
+  const barkMat = getMat(mobileLite ? 'veg:bark-mat-lite' : 'veg:bark-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          color: 0x5c4d3e,
+          vertexColors: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: barkTex.map,
+          normalMap: barkTex.normalMap,
+          normalScale: new THREE.Vector2(1.35, 1.35),
+          vertexColors: true,
+          roughness: 0.94,
+          metalness: 0.0,
+          envMapIntensity: 0.42,
+        })
   );
 
   const shadowKey = castShadows ? '1' : '0';
@@ -1378,7 +1392,19 @@ export function acquireSharedVegetationAssets(
     swayAmp: number,
     useShadow: boolean,
     anchor: FoliageWindAnchor
-  ): { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial } => {
+  ): { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null } => {
+    if (mobileLite) {
+      const material = getMat(`veg:foliage-mat-lite:${name}`, () =>
+        new THREE.MeshLambertMaterial({
+          map: tex,
+          alphaTest: 0.36,
+          side: THREE.DoubleSide,
+          vertexColors: true,
+          color: name === 'ipe' ? 0xe5d66b : 0xffffff,
+        })
+      );
+      return { material, depthMaterial: null };
+    }
     let pending: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial } | null =
       null;
     const ensure = () => {
@@ -1443,27 +1469,32 @@ export function acquireSharedVegetationAssets(
   const shrubGeoA = getGeo('veg:shrub-geo-a', () => buildShrubGeometry(711, 1.0));
   const shrubGeoB = getGeo('veg:shrub-geo-b', () => buildShrubGeometry(819, 0.78));
   const grassTuftGeo = getGeo('veg:grass-tuft-geo-v3', () => buildStylizedGrassTuftGeometry());
-  const grassTuftMat = getMat('veg:grass-tuft-mat-v3', () =>
-    createGrassTuftMaterial(sharedWindUniform, sharedSunUniform)
+  const grassTuftMat = getMat(mobileLite ? 'veg:grass-tuft-mat-lite' : 'veg:grass-tuft-mat-v3', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          side: THREE.DoubleSide,
+        })
+      : createGrassTuftMaterial(sharedWindUniform, sharedSunUniform)
   );
 
   const disposeIfStandalone = () => {
     if (tracker) return; // Owned by ResourceTracker shared VRAM cache
     foliageGreenTex.dispose();
-    foliageBlossomTex.dispose();
-    barkTex.map.dispose();
-    barkTex.normalMap.dispose();
+    if (foliageBlossomTex !== foliageGreenTex) foliageBlossomTex.dispose();
+    barkTex.map?.dispose();
+    barkTex.normalMap?.dispose();
     barkMat.dispose();
     sibiFoliage.material.dispose();
-    sibiFoliage.depthMaterial.dispose();
+    sibiFoliage.depthMaterial?.dispose();
     oitiFoliage.material.dispose();
-    oitiFoliage.depthMaterial.dispose();
+    oitiFoliage.depthMaterial?.dispose();
     ipeFoliage.material.dispose();
-    ipeFoliage.depthMaterial.dispose();
+    ipeFoliage.depthMaterial?.dispose();
     palmFoliage.material.dispose();
-    palmFoliage.depthMaterial.dispose();
+    palmFoliage.depthMaterial?.dispose();
     shrubFoliage.material.dispose();
-    shrubFoliage.depthMaterial.dispose();
+    shrubFoliage.depthMaterial?.dispose();
     sibiGeo.woodGeo.dispose();
     sibiGeo.canopyGeo.dispose();
     oitiGeo.woodGeo.dispose();
@@ -1515,6 +1546,7 @@ export function buildNeighborhoodVegetation(params: {
   maxAnisotropy: number;
   castShadows: boolean;
   resourceTracker?: ResourceTracker;
+  mobileLite?: boolean;
 }): VegetationSystemHandle {
   const {
     anchors,
@@ -1525,12 +1557,18 @@ export function buildNeighborhoodVegetation(params: {
     maxAnisotropy,
     castShadows,
     resourceTracker,
+    mobileLite = false,
   } = params;
 
   const group = new THREE.Group();
   group.name = 'brazilian-neighborhood-vegetation';
 
-  const shared = acquireSharedVegetationAssets(resourceTracker, maxAnisotropy, castShadows);
+  const shared = acquireSharedVegetationAssets(
+    resourceTracker,
+    maxAnisotropy,
+    castShadows,
+    mobileLite
+  );
   const {
     sharedWindUniform,
     barkMat,
@@ -1641,7 +1679,7 @@ export function buildNeighborhoodVegetation(params: {
   const attachSpecies = (
     id: TreeSpeciesId,
     geo: { woodGeo: THREE.BufferGeometry; canopyGeo: THREE.BufferGeometry },
-    folMat: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial }
+    folMat: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null }
   ) => {
     const b = buckets[id];
     if (b.matrices.length === 0) return;
@@ -1651,7 +1689,7 @@ export function buildNeighborhoodVegetation(params: {
       b.matrices,
       b.trunkColors,
       castShadows,
-      true
+      !mobileLite
     );
     const leafInst = createInstancedLayer(
       geo.canopyGeo,
@@ -1659,8 +1697,8 @@ export function buildNeighborhoodVegetation(params: {
       b.matrices,
       b.leafColors,
       castShadows,
-      true,
-      castShadows ? folMat.depthMaterial : undefined
+      !mobileLite,
+      castShadows && folMat.depthMaterial ? folMat.depthMaterial : undefined
     );
     woodInst.name = `trees-wood-${id}`;
     leafInst.name = `trees-canopy-${id}`;
@@ -1676,13 +1714,13 @@ export function buildNeighborhoodVegetation(params: {
   attachSpecies('ipe', ipeGeo, ipeFoliage);
   attachSpecies('palmeira', palmGeo, palmFoliage);
 
-  // Place complementary ornamental shrubs strictly on Grass/Tree-bed cells away from roads/sidewalks
+  // Place complementary ornamental shrubs strictly on Grass/Tree-bed cells away from roads/sidewalks (skipped on mobileLite)
   const shrubMatsA: THREE.Matrix4[] = [];
   const shrubColsA: THREE.Color[] = [];
   const shrubMatsB: THREE.Matrix4[] = [];
   const shrubColsB: THREE.Color[] = [];
 
-  if (grid && surfaceGrid.length === grid.cols * grid.rows) {
+  if (!mobileLite && grid && surfaceGrid.length === grid.cols * grid.rows) {
     const placedShrubs: Array<{ x: number; z: number }> = [];
     const maxShrubs = 165;
 

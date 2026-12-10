@@ -89,13 +89,17 @@ export interface DayClockSnapshot {
   weekdayLabel: string;
 }
 
+export type SceneMode = 'outdoor' | 'house_interior' | 'baptism_room';
+
 export interface MissionMapMarker {
   id: string;
   label: string;
   residenceRef: string;
   x: number;
   z: number;
-  kind: 'pending_visit' | 'scheduled_visit' | 'home' | 'contacted';
+  kind: 'pending_visit' | 'scheduled_visit' | 'baptism_visit' | 'home' | 'chapel' | 'contacted';
+  npcId?: string | null;
+  residenceId?: string | null;
 }
 
 export interface MinimapSnapshot {
@@ -124,6 +128,7 @@ export interface DoorTarget {
   z: number;
   radius: number;
   isMissionaryHome?: boolean;
+  isChapel?: boolean;
   facingYaw?: number;
 }
 

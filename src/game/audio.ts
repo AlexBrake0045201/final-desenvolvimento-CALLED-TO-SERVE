@@ -436,6 +436,99 @@ export class ProceduralAudio {
     }
   }
 
+  public playMentalPrayerSound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    // Soft warm ascending harmonic pad (C5 -> E5 -> G5 -> B5)
+    const notes = [523.25, 659.25, 783.99, 987.77];
+    for (let i = 0; i < notes.length; i++) {
+      const t0 = now + i * 0.095;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(notes[i], t0);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.exponentialRampToValueAtTime(0.055, t0 + 0.06);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.05);
+
+      osc.connect(env);
+      env.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 1.1);
+    }
+  }
+
+  public playDoorTransitionSound(): void {
+    if (!this.ctx || !this.noiseBuffer || !this.masterGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    // Soft latch click + warm wooden door whoosh
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.14);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.11, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playWaterBaptismSound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime;
+    // Gentle water splash wash (filtered noise) + warm golden chord
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(620, now);
+      filter.frequency.exponentialRampToValueAtTime(1150, now + 0.35);
+      filter.frequency.exponentialRampToValueAtTime(420, now + 1.05);
+      filter.Q.value = 1.2;
+
+      const wGain = this.ctx.createGain();
+      wGain.gain.setValueAtTime(0.0001, now);
+      wGain.gain.exponentialRampToValueAtTime(0.085, now + 0.14);
+      wGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+
+      src.connect(filter);
+      filter.connect(wGain);
+      wGain.connect(this.masterGain);
+      src.start(now, 0.1, 1.2);
+    }
+
+    const chord = [523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < chord.length; i++) {
+      const t0 = now + 0.22 + i * 0.11;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(chord[i], t0);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.exponentialRampToValueAtTime(0.075, t0 + 0.045);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.35);
+
+      osc.connect(env);
+      env.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 1.4);
+    }
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

@@ -7,7 +7,6 @@ import {
   HandHelping,
   HeartHandshake,
   Home,
-  Lock,
   MessageCircle,
   MoonStar,
   Sparkles,
@@ -21,15 +20,18 @@ import {
   DoorEncounterSession,
 } from '../game/missionLoop';
 import {
+  getSpiritualAttunementInfo,
+  NPCProfile,
+} from '../game/npcProfile';
+import {
   PedestrianApproachChoice,
   PedestrianEncounterSession,
 } from '../game/pedestrianSystem';
-import { MissionaryProfile } from '../game/rpgState';
 
 interface PedestrianDialogueModalProps {
   pedestrianSession?: PedestrianEncounterSession | null;
   doorSession?: DoorEncounterSession | null;
-  elder1: MissionaryProfile;
+  spiritLevel: number;
   dailyProgress: DailyMissionProgress;
   nightFactor: number;
   onSelectPedestrianApproach: (choice: PedestrianApproachChoice) => void;
@@ -41,10 +43,94 @@ interface PedestrianDialogueModalProps {
   onCloseDoor: () => void;
 }
 
+function SpiritualAttunementRing({
+  npcProfile,
+  spiritLevel,
+  size = 38,
+}: {
+  npcProfile: NPCProfile;
+  spiritLevel: number;
+  size?: number;
+}) {
+  const info = getSpiritualAttunementInfo(npcProfile, spiritLevel);
+  const roundedChance = Math.round(info.finalChance);
+  const stroke = 3.5;
+  const radius = (size - stroke * 2) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - info.finalChance / 100);
+
+  return (
+    <div
+      className="flex items-center gap-2"
+      title={`${info.label} (${roundedChance}%) · Resistência ${npcProfile.resistencia}`}
+    >
+      <div
+        className="relative flex items-center justify-center shrink-0"
+        style={{ width: size, height: size }}
+        aria-label={`${info.label}: ${roundedChance}%`}
+      >
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          className="-rotate-90"
+          aria-hidden="true"
+        >
+          {/* Outer capture-ring border */}
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius + 2}
+            fill="none"
+            stroke="rgba(255,255,255,0.22)"
+            strokeWidth={1}
+          />
+          {/* Inner background track */}
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke="rgba(255,255,255,0.12)"
+            strokeWidth={stroke}
+          />
+          {/* Dynamic probability arc (Pokémon GO style) */}
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke={info.colorHex}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={offset}
+            className="transition-all duration-300"
+          />
+        </svg>
+        <span
+          className="absolute text-[10px] font-bold tabular-nums leading-none"
+          style={{ color: info.colorHex }}
+        >
+          {roundedChance}%
+        </span>
+      </div>
+      <div className="leading-tight">
+        <div className={`text-[11px] font-semibold ${info.badgeTextClass}`}>
+          {info.label}
+        </div>
+        <div className="text-[10px] text-[#9fa8b7] tabular-nums">
+          Testemunho {Math.round(npcProfile.testemunhoCristo)}/100
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function PedestrianDialogueModal({
   pedestrianSession = null,
   doorSession = null,
-  elder1,
+  spiritLevel,
   dailyProgress,
   nightFactor,
   onSelectPedestrianApproach,
@@ -108,8 +194,8 @@ export function PedestrianDialogueModal({
   ]);
 
   if (pedestrianSession) {
-    const receptivityPct = Math.max(0, Math.min(100, pedestrianSession.receptividade));
-    const unlockedVisit = receptivityPct > 50;
+    const attunement = getSpiritualAttunementInfo(pedestrianSession.npcProfile, spiritLevel);
+    const chanceRounded = Math.round(attunement.finalChance);
 
     return (
       <section
@@ -120,14 +206,20 @@ export function PedestrianDialogueModal({
             'linear-gradient(180deg, rgba(8,11,16,0) 0%, rgba(8,11,16,0.52) 42%, rgba(8,11,16,0.88) 100%)',
         }}
       >
-        <div className="pointer-events-auto w-full max-w-4xl rounded-xl border border-white/14 bg-[#0b1017]/84 px-3.5 py-2.5 sm:px-5 sm:py-3 text-[#f4efe4] shadow-2xl">
+        <div className="pointer-events-auto w-full max-w-4xl rounded-xl border border-white/14 bg-[#0b1017]/86 px-3.5 py-2.5 sm:px-5 sm:py-3 text-[#f4efe4] shadow-2xl">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+            <div className="min-w-0 flex items-center gap-2 flex-wrap">
               <h2 className="text-sm sm:text-base font-semibold text-white truncate">
                 {pedestrianSession.name}
               </h2>
+              <span className="text-[11px] sm:text-xs font-medium text-[#7dd3fc]">
+                {pedestrianSession.npcProfile.archetypeLabel}
+              </span>
+              <span aria-hidden="true" className="text-white/25">
+                ·
+              </span>
               <span className="text-[11px] sm:text-xs text-[#a8b0be]">
-                Turno {pedestrianSession.turn}/2
+                Turno {pedestrianSession.turn}/3
               </span>
               {pedestrianSession.necessidadeDescoberta && (
                 <>
@@ -142,36 +234,12 @@ export function PedestrianDialogueModal({
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-[#a8b0be]">Receptividade</span>
-                <div
-                  className="relative h-2 w-24 sm:w-28 overflow-hidden rounded-sm bg-white/14"
-                  role="progressbar"
-                  aria-label={`Receptividade de ${pedestrianSession.name}`}
-                  aria-valuenow={receptivityPct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      unlockedVisit ? 'bg-[#34d399]' : 'bg-[#e8c678]'
-                    }`}
-                    style={{ width: `${Math.max(4, receptivityPct)}%` }}
-                  />
-                  <div
-                    aria-hidden="true"
-                    title="Meta > 50%"
-                    className="absolute top-0 bottom-0 left-1/2 w-[2px] bg-white/55"
-                  />
-                </div>
-                <span
-                  className={`text-xs font-semibold tabular-nums ${
-                    unlockedVisit ? 'text-[#8ce3b4]' : 'text-[#e8c678]'
-                  }`}
-                >
-                  {receptivityPct}%
-                </span>
-              </div>
+              {pedestrianSession.turn < 3 && (
+                <SpiritualAttunementRing
+                  npcProfile={pedestrianSession.npcProfile}
+                  spiritLevel={spiritLevel}
+                />
+              )}
 
               <button
                 type="button"
@@ -187,7 +255,15 @@ export function PedestrianDialogueModal({
           <p className="mt-1.5 text-sm sm:text-[15px] leading-snug text-[#faf6ec]">
             “{pedestrianSession.speakerLine}”
           </p>
-          <p className="mt-0.5 text-[11px] sm:text-xs text-[#a5afbe] truncate">
+          <p
+            className={`mt-0.5 text-[11px] sm:text-xs truncate ${
+              pedestrianSession.attemptOutcome === 'accepted'
+                ? 'font-medium text-[#8ce3b4]'
+                : pedestrianSession.attemptOutcome === 'rejected'
+                  ? 'font-medium text-[#fca5a5]'
+                  : 'text-[#a5afbe]'
+            }`}
+          >
             {pedestrianSession.companionHint}
           </p>
 
@@ -204,7 +280,7 @@ export function PedestrianDialogueModal({
                     [Caridade] Ouvir o dia
                   </span>
                   <span className="block text-[11px] text-[#9fa8b7] truncate">
-                    Revela necessidade · +25% · Nv.{elder1.attributes.caridade}
+                    Revela necessidade · -6 Resistência
                   </span>
                 </span>
               </button>
@@ -220,7 +296,7 @@ export function PedestrianDialogueModal({
                     [Fé] Falar de Deus
                   </span>
                   <span className="block text-[11px] text-[#9fa8b7] truncate">
-                    +20% Receptividade · Nv.{elder1.attributes.fe}
+                    +6 Testemunho · -3 Resistência
                   </span>
                 </span>
               </button>
@@ -236,40 +312,64 @@ export function PedestrianDialogueModal({
                     [Direta] Entregar folheto
                   </span>
                   <span className="block text-[11px] text-[#9fa8b7] truncate">
-                    +10% se abertura ≥ 25%, senão -10%
+                    Abordagem objetiva da dupla
                   </span>
                 </span>
               </button>
             </div>
-          ) : (
+          ) : pedestrianSession.turn === 2 ? (
             <div className="mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              {unlockedVisit ? (
-                <button
-                  type="button"
-                  onClick={onConfirmPedestrianVisit}
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-lg bg-[#e8c678] hover:bg-[#f0d28b] text-[#11151b] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              <button
+                type="button"
+                onClick={onConfirmPedestrianVisit}
+                className="flex-1 min-h-[46px] px-4 py-2 rounded-lg bg-[#e8c678] hover:bg-[#f0d28b] text-[#11151b] font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <CalendarCheck className="w-4 h-4 shrink-0" />
+                <span>Convidar para Lição 1</span>
+                <span
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold bg-[#11151b]/15 text-[#11151b] tabular-nums"
+                  title="Consome 10 pontos de Espírito"
                 >
-                  <CalendarCheck className="w-4 h-4" />
-                  <span>Marcar Visita (Lição 1)</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-lg bg-white/[0.05] border border-white/12 text-[#8f98a6] font-medium text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed whitespace-nowrap shrink-0"
-                >
-                  <Lock className="w-4 h-4 shrink-0" />
-                  <span>Marcar Visita (Lição 1) · Requer &gt; 50%</span>
-                </button>
-              )}
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: attunement.colorHex }}
+                  />
+                  {attunement.label.replace('Sintonia ', '')} {chanceRounded}% · -10 Espírito
+                </span>
+              </button>
 
               <button
                 type="button"
                 onClick={onClosePedestrian}
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-white/[0.10] hover:bg-white/[0.18] border border-white/15 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[46px] px-5 py-2 rounded-lg bg-white/[0.10] hover:bg-white/[0.18] border border-white/15 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <MessageCircle className="w-4 h-4 text-[#e8c678]" />
-                <span>{unlockedVisit ? 'Apenas despedir-se' : 'Despedir-se com gentileza'}</span>
+                <span>Despedir-se com gentileza</span>
+              </button>
+            </div>
+          ) : (
+            <div className="mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-[#d8d2c5]">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold tabular-nums ${
+                    pedestrianSession.attemptOutcome === 'accepted'
+                      ? 'border-emerald-400/40 bg-emerald-500/14 text-[#8ce3b4]'
+                      : 'border-rose-400/40 bg-rose-500/14 text-[#fca5a5]'
+                  }`}
+                >
+                  {pedestrianSession.attemptOutcome === 'accepted'
+                    ? 'Convite aceito'
+                    : 'Convite recusado'}{' '}
+                  · {pedestrianSession.rolledChance ?? chanceRounded}%
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClosePedestrian}
+                className="min-h-[44px] px-6 py-2 rounded-lg bg-[#e8c678] hover:bg-[#f0d28b] text-[#11151b] font-bold text-xs sm:text-sm transition-colors cursor-pointer"
+              >
+                Continuar no bairro
               </button>
             </div>
           )}
@@ -397,12 +497,15 @@ export function PedestrianDialogueModal({
     >
       <div className="pointer-events-auto w-full max-w-4xl rounded-xl border border-white/14 bg-[#0b1017]/86 px-3.5 py-2.5 sm:px-5 sm:py-3 text-[#f4efe4] shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+          <div className="min-w-0 flex items-center gap-2 flex-wrap">
             <h2 className="text-sm sm:text-base font-semibold text-white truncate">
               {doorSession.residentName}
             </h2>
             <span className="text-[11px] sm:text-xs font-medium text-[#e8c678]">
               {doorSession.archetypeLabel}
+            </span>
+            <span className="text-[11px] sm:text-xs font-medium text-[#7dd3fc]">
+              ({doorSession.npcProfile.archetypeLabel})
             </span>
             <span aria-hidden="true" className="text-white/25">
               ·
@@ -412,11 +515,16 @@ export function PedestrianDialogueModal({
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3 shrink-0 flex-wrap">
+            <SpiritualAttunementRing
+              npcProfile={doorSession.npcProfile}
+              spiritLevel={spiritLevel}
+            />
+
+            <div className="hidden md:flex items-center gap-2">
               <span className="text-[11px] text-[#a8b0be]">Vínculo</span>
               <div
-                className="relative h-2 w-24 sm:w-28 overflow-hidden rounded-sm bg-white/14"
+                className="relative h-2 w-20 overflow-hidden rounded-sm bg-white/14"
                 role="progressbar"
                 aria-label={`Vínculo com ${doorSession.residentName}`}
                 aria-valuenow={doorSession.bond}
@@ -448,7 +556,11 @@ export function PedestrianDialogueModal({
           “{doorSession.speakerLine}”
         </p>
         {doorSession.resultSummary ? (
-          <p className="mt-0.5 text-[11px] sm:text-xs font-medium text-[#8ce3b4] truncate">
+          <p
+            className={`mt-0.5 text-[11px] sm:text-xs font-medium truncate ${
+              doorSession.inviteSucceeded === false ? 'text-[#fca5a5]' : 'text-[#8ce3b4]'
+            }`}
+          >
             {doorSession.resultSummary}
           </p>
         ) : (

@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { detectIsMobile } from '../../hooks/useIsMobile';
 
 export type ThermalPlatformMode = 'pc' | 'mobile';
 
@@ -38,13 +39,7 @@ export class ThermalGuard {
   }
 
   public static detectMobileDevice(): boolean {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-      return false;
-    }
-    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-    const touchPoints = navigator.maxTouchPoints ?? 0;
-    const uaMobile = /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(navigator.userAgent || '');
-    return coarse || touchPoints > 0 || uaMobile;
+    return detectIsMobile();
   }
 
   public setSoftwareGl(isSoftwareGl: boolean): void {
@@ -81,10 +76,19 @@ export class ThermalGuard {
     return ACTIVE_MAX_FPS;
   }
 
-  public getRendererParameters(isSoftwareGl: boolean): THREE.WebGLRendererParameters {
+  public getRendererParameters(
+    isSoftwareGl: boolean
+  ): THREE.WebGLRendererParameters & { precision?: 'highp' | 'mediump' | 'lowp' } {
     this.isSoftwareGl = isSoftwareGl;
-    const useMobileSafe = this.isMobileDevice || this.platformMode === 'mobile';
-    if (isSoftwareGl || useMobileSafe) {
+    if (this.isMobileDevice) {
+      return {
+        antialias: false,
+        powerPreference: 'low-power',
+        precision: 'lowp',
+        stencil: false,
+      };
+    }
+    if (isSoftwareGl || this.platformMode === 'mobile') {
       return {
         antialias: false,
         powerPreference: 'default',
@@ -98,21 +102,21 @@ export class ThermalGuard {
 
   public getTargetPixelRatio(mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 1;
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    if (mode === 'mobile' || this.isMobileDevice) {
-      return Math.min(dpr, 1.5);
+    if (this.isMobileDevice || mode === 'mobile') {
+      return 1;
     }
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     return Math.min(dpr, 2);
   }
 
   public getShadowMapResolution(mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 512;
-    return mode === 'mobile' || this.isMobileDevice ? 1024 : 2048;
+    return mode === 'mobile' || this.isMobileDevice ? 512 : 2048;
   }
 
   public getPbrTextureSize(mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 256;
-    return mode === 'mobile' || this.isMobileDevice ? 512 : 1024;
+    return mode === 'mobile' || this.isMobileDevice ? 128 : 1024;
   }
 
   public getMaxAnisotropyCeiling(
@@ -121,7 +125,7 @@ export class ThermalGuard {
   ): number {
     if (this.isSoftwareGl) return 1;
     const raw = Math.max(1, rendererMaxAnisotropy || 1);
-    return mode === 'mobile' || this.isMobileDevice ? Math.min(raw, 4) : Math.min(raw, 8);
+    return mode === 'mobile' || this.isMobileDevice ? Math.min(raw, 2) : Math.min(raw, 8);
   }
 
   public resetClock(nowMs: number = performance.now()): void {

@@ -5,12 +5,25 @@ import {
   getGameCalendarState,
 } from './calendar';
 import {
+  calculateApproachSuccess,
+  generateNPCProfile,
+  NPCArchetype,
+  NPCProfile,
+} from './npcProfile';
+import {
   Appointment,
   getAppointments,
   getResolvedAppointments,
   markAppointmentCompleted,
   registerAppointment,
 } from './planner';
+import { getHouseById, occupyHouseById } from './housePool';
+import {
+  consumeSpiritForApproach,
+  getRpgState,
+  getSpiritLevel,
+  upsertAreaBookContact,
+} from './rpgState';
 import { DoorTarget, MissionMapMarker } from './types';
 
 export type ResidentArchetype =
@@ -44,6 +57,7 @@ export interface ResidentProgress {
   serviceDone: boolean;
   invitedSunday: boolean;
   lastOutcome: string;
+  npcProfile?: NPCProfile;
 }
 
 export interface DailyMissionProgress {
@@ -64,6 +78,7 @@ export interface DoorEncounterSession {
   archetype: ResidentArchetype;
   archetypeLabel: string;
   bond: number;
+  npcProfile: NPCProfile;
   pendingAppointment: Appointment | null;
   scheduledAppointment: Appointment | null;
   speakerLine: string;
@@ -73,6 +88,7 @@ export interface DoorEncounterSession {
   canScheduleReturn: boolean;
   resolved: boolean;
   resultSummary?: string;
+  inviteSucceeded?: boolean;
 }
 
 const RESIDENT_POOL: ReadonlyArray<{
@@ -199,15 +215,26 @@ export class MissionLoopController {
     this.loadResidentProgress();
   }
 
+  private mapResidentToNpcArchetype(archetype: ResidentArchetype, seed: number): NPCArchetype {
+    if (archetype === 'ocupado') return seed % 3 === 0 ? 'cetico' : 'ocupado';
+    if (archetype === 'duvida_sincera') return seed % 4 === 0 ? 'cetico' : 'curioso';
+    if (archetype === 'pedido_servico') return 'curioso';
+    return 'religioso';
+  }
+
   public initDoors(doors: DoorTarget[]): void {
     this.doors = doors;
 
     for (let i = 0; i < doors.length; i++) {
       const door = doors[i];
-      if (door.isMissionaryHome) continue;
+      if (door.isMissionaryHome || door.isChapel) continue;
       if (!this.residentMap.has(door.id)) {
         const seed = this.hashDoorIndex(door.id, i);
         const tpl = RESIDENT_POOL[seed % RESIDENT_POOL.length];
+        const npcProfile = generateNPCProfile(
+          this.mapResidentToNpcArchetype(tpl.archetype, seed),
+          seed
+        );
         this.residentMap.set(door.id, {
           residenceId: door.id,
           name: tpl.name,
@@ -217,11 +244,27 @@ export class MissionLoopController {
           serviceDone: false,
           invitedSunday: false,
           lastOutcome: '',
+          npcProfile,
         });
       }
     }
 
     this.seedInitialReturnVisitsIfEmpty(doors);
+    // Sync housePool occupancy with any active visit appointments stored in planner
+    for (const appt of getAppointments()) {
+      if (
+        appt.residenceId &&
+        appt.status === 'agendado' &&
+        appt.appointmentType !== 'baptism' &&
+        appt.residenceId !== 'chapel_vila_mariana'
+      ) {
+        occupyHouseById(
+          appt.residenceId,
+          appt.npcId || `res_${appt.residenceId}`,
+          appt.personName
+        );
+      }
+    }
     this.rebuildMapMarkers();
   }
 
@@ -248,7 +291,7 @@ export class MissionLoopController {
 
     // Pick 2 real neighborhood houses fairly close to spawn (radius ~35m..110m from center plaza)
     const candidates = doors
-      .filter((d) => !d.isMissionaryHome)
+      .filter((d) => !d.isMissionaryHome && !d.isChapel)
       .map((d) => ({ door: d, dist: Math.hypot(d.x - 4, d.z - 22) }))
       .filter((entry) => entry.dist >= 16 && entry.dist <= 95)
       .sort((a, b) => a.dist - b.dist);
@@ -415,33 +458,92 @@ export class MissionLoopController {
         x: homeDoor.x,
         z: homeDoor.z,
         kind: 'home',
+        residenceId: homeDoor.id,
       });
     }
 
+    // Always include Chapel / Baptismal Font
+    const chapelDoor = this.doors.find((d) => d.isChapel);
+    if (chapelDoor) {
+      markers.push({
+        id: 'marker_chapel',
+        label: 'Capela · Pia Batismal',
+        residenceRef: chapelDoor.address,
+        x: chapelDoor.x,
+        z: chapelDoor.z,
+        kind: 'chapel',
+        residenceId: chapelDoor.id,
+      });
+    }
+
+    const contacts = getRpgState().livroDeArea;
+
     for (let i = 0; i < resolved.length; i++) {
       const appt = resolved[i];
-      if (!appt.location) continue;
-      if (appt.effectiveStatus === 'pendente') {
-        seenResidences.add(appt.residenceId || appt.id);
+      if (appt.status !== 'agendado') continue;
+
+      const isBaptism = appt.appointmentType === 'baptism';
+      let mx = appt.location?.x;
+      let mz = appt.location?.z;
+      let residenceId = appt.residenceId;
+
+      if (isBaptism) {
+        const contact = contacts.find(
+          (c) =>
+            (appt.npcId && c.id === appt.npcId) ||
+            c.name.toLowerCase() === appt.personName.toLowerCase()
+        );
+        if (contact?.casaId) {
+          const doorMatch = this.doors.find((d) => d.id === contact.casaId);
+          if (doorMatch) {
+            mx = doorMatch.x;
+            mz = doorMatch.z;
+            residenceId = doorMatch.id;
+          }
+        }
+        if ((mx === undefined || mz === undefined) && chapelDoor) {
+          mx = chapelDoor.x;
+          mz = chapelDoor.z;
+          residenceId = chapelDoor.id;
+        }
+      }
+
+      if (mx === undefined || mz === undefined) continue;
+      if (appt.effectiveStatus === 'pendente' || appt.effectiveStatus === 'agendado') {
+        seenResidences.add(residenceId || appt.id);
         markers.push({
           id: `marker_${appt.id}`,
           label: appt.personName,
           residenceRef: appt.residenceRef,
-          x: appt.location.x,
-          z: appt.location.z,
-          kind: 'pending_visit',
-        });
-      } else if (appt.effectiveStatus === 'agendado') {
-        seenResidences.add(appt.residenceId || appt.id);
-        markers.push({
-          id: `marker_${appt.id}`,
-          label: appt.personName,
-          residenceRef: appt.residenceRef,
-          x: appt.location.x,
-          z: appt.location.z,
-          kind: 'scheduled_visit',
+          x: mx,
+          z: mz,
+          kind: isBaptism
+            ? 'baptism_visit'
+            : appt.effectiveStatus === 'pendente'
+              ? 'pending_visit'
+              : 'scheduled_visit',
+          npcId: appt.npcId,
+          residenceId,
         });
       }
+    }
+
+    // Also include active contacts that have an adopted house and baptismScheduled even if appointment list differs
+    for (const c of contacts) {
+      if (c.baptized || !c.casaId) continue;
+      if (seenResidences.has(c.casaId)) continue;
+      const doorMatch = this.doors.find((d) => d.id === c.casaId);
+      if (!doorMatch) continue;
+      markers.push({
+        id: `marker_contact_${c.id}`,
+        label: c.name,
+        residenceRef: c.address,
+        x: doorMatch.x,
+        z: doorMatch.z,
+        kind: c.baptismScheduled ? 'baptism_visit' : 'scheduled_visit',
+        npcId: c.id,
+        residenceId: doorMatch.id,
+      });
     }
 
     this.mapMarkers = markers;
@@ -471,6 +573,7 @@ export class MissionLoopController {
         archetype: 'receptivo',
         archetypeLabel: isEvening ? 'Fim de expediente' : 'Base missionária',
         bond: 100,
+        npcProfile: generateNPCProfile('religioso', 1),
         pendingAppointment: null,
         scheduledAppointment: null,
         speakerLine: line,
@@ -484,18 +587,44 @@ export class MissionLoopController {
 
     let progress = this.residentMap.get(door.id);
     const tpl = this.getTemplateForDoor(door.id);
+    const seed = this.hashDoorIndex(door.id, 7);
+    const adoptedHouse = getHouseById(door.id);
+    const adoptedContact =
+      adoptedHouse?.ocupada && adoptedHouse.residentNpcId
+        ? getRpgState().livroDeArea.find((c) => c.id === adoptedHouse.residentNpcId) ?? null
+        : null;
+
     if (!progress) {
       progress = {
         residenceId: door.id,
-        name: tpl.name,
-        archetype: tpl.archetype,
-        bond: 20,
-        contacted: false,
+        name: adoptedContact?.name || adoptedHouse?.residentName || tpl.name,
+        archetype: adoptedContact ? 'visita_retorno' : tpl.archetype,
+        bond: adoptedContact?.bond ?? (adoptedContact ? 35 : 20),
+        contacted: Boolean(adoptedContact),
         serviceDone: false,
         invitedSunday: false,
         lastOutcome: '',
+        npcProfile: adoptedContact?.npcProfile
+          ? { ...adoptedContact.npcProfile }
+          : generateNPCProfile(
+              this.mapResidentToNpcArchetype(tpl.archetype, seed),
+              seed
+            ),
       };
       this.residentMap.set(door.id, progress);
+    } else {
+      if (adoptedContact) {
+        progress.name = adoptedContact.name;
+        if (adoptedContact.npcProfile) {
+          progress.npcProfile = { ...adoptedContact.npcProfile };
+        }
+        progress.archetype = 'visita_retorno';
+      } else if (!progress.npcProfile) {
+        progress.npcProfile = generateNPCProfile(
+          this.mapResidentToNpcArchetype(progress.archetype, seed),
+          seed
+        );
+      }
     }
 
     const cal = getGameCalendarState();
@@ -549,7 +678,9 @@ export class MissionLoopController {
     choices.push({
       id: 'invite_sunday',
       label: 'Convidar para a reunião dominical',
-      sublabel: progress.invitedSunday ? 'Relembrar horário de domingo (9h)' : 'Convite especial da ala',
+      sublabel: progress.invitedSunday
+        ? 'Relembrar horário de domingo (9h) · -10 Espírito'
+        : 'Convite especial da ala · -10 Espírito',
     });
     choices.push({
       id: 'polite_farewell',
@@ -564,6 +695,7 @@ export class MissionLoopController {
       archetype: effectiveArchetype,
       archetypeLabel: ARCHETYPE_LABELS[effectiveArchetype],
       bond: progress.bond,
+      npcProfile: { ...progress.npcProfile! },
       pendingAppointment: pendingAppt,
       scheduledAppointment: futureAppt,
       speakerLine: greeting,
@@ -586,9 +718,16 @@ export class MissionLoopController {
 
     const firstContactToday = !progress.contacted;
 
+    const npcProfile =
+      progress.npcProfile ??
+      generateNPCProfile(this.mapResidentToNpcArchetype(progress.archetype, 11), 11);
+    progress.npcProfile = npcProfile;
+
     if (choiceId === 'complete_return_visit' && s.pendingAppointment) {
       markAppointmentCompleted(s.pendingAppointment.id);
       progress.bond = Math.min(100, progress.bond + 28);
+      npcProfile.testemunhoCristo = Math.min(100, npcProfile.testemunhoCristo + 15);
+      npcProfile.resistencia = Math.max(0, npcProfile.resistencia - 6);
       progress.contacted = true;
       progress.lastOutcome = 'Visita de retorno concluída';
       this.dailyProgress.returnVisitsDone += 1;
@@ -602,6 +741,8 @@ export class MissionLoopController {
     } else if (choiceId === 'share_scripture') {
       const gain = progress.archetype === 'ocupado' ? 10 : 20;
       progress.bond = Math.min(100, progress.bond + gain);
+      npcProfile.testemunhoCristo = Math.min(100, npcProfile.testemunhoCristo + 8);
+      npcProfile.resistencia = Math.max(0, npcProfile.resistencia - 4);
       progress.contacted = true;
       if (firstContactToday) this.dailyProgress.contactsMade += 1;
       if (progress.archetype === 'duvida_sincera') {
@@ -618,6 +759,8 @@ export class MissionLoopController {
       const isDirectRequest = progress.archetype === 'pedido_servico';
       const gain = isDirectRequest ? 30 : 18;
       progress.bond = Math.min(100, progress.bond + gain);
+      npcProfile.resistencia = Math.max(0, npcProfile.resistencia - 8);
+      npcProfile.testemunhoCristo = Math.min(100, npcProfile.testemunhoCristo + 6);
       progress.contacted = true;
       if (!progress.serviceDone) {
         progress.serviceDone = true;
@@ -632,16 +775,28 @@ export class MissionLoopController {
         : 'Que gesto gentil! Fico muito agradecido pela oração e disposição em ajudar nossa família.';
       s.resultSummary = 'Ato de serviço cristão registrado no dia.';
     } else if (choiceId === 'invite_sunday') {
-      const gain = progress.bond >= 25 ? 18 : 10;
-      progress.bond = Math.min(100, progress.bond + gain);
+      const spiritBefore = getSpiritLevel();
+      const finalChance = calculateApproachSuccess(npcProfile, spiritBefore);
+      consumeSpiritForApproach();
+      const accepted = Math.random() * 100 <= finalChance;
+
       progress.contacted = true;
-      progress.invitedSunday = true;
       if (firstContactToday) this.dailyProgress.contactsMade += 1;
-      s.speakerLine =
-        progress.bond >= 40
-          ? 'Domingo às 9h na capela do bairro? Vamos nos organizar para ir conhecer sim, obrigado pelo convite!'
-          : 'Obrigado pelo convite para domingo! Vamos ver nossa agenda da família com carinho.';
-      s.resultSummary = 'Morador convidado para a reunião dominical.';
+      s.inviteSucceeded = accepted;
+
+      if (accepted) {
+        progress.bond = Math.min(100, progress.bond + 20);
+        npcProfile.testemunhoCristo = Math.min(100, npcProfile.testemunhoCristo + 12);
+        progress.invitedSunday = true;
+        s.speakerLine =
+          'Domingo às 9h na capela do bairro? Vamos nos organizar para ir conhecer sim, obrigado pelo convite!';
+        s.resultSummary = `Convite aceito (${Math.round(finalChance)}% de sintonia · -10 Espírito).`;
+      } else {
+        progress.bond = Math.min(100, progress.bond + 4);
+        s.speakerLine =
+          'Agradeço o convite para domingo, Élderes, mas neste fim de semana não vamos conseguir ir.';
+        s.resultSummary = `Convite recusado (${Math.round(finalChance)}% de sintonia · -10 Espírito).`;
+      }
     } else if (choiceId === 'polite_farewell') {
       progress.bond = Math.min(100, progress.bond + 6);
       progress.contacted = true;
@@ -696,10 +851,30 @@ export class MissionLoopController {
     }
 
     s.bond = progress.bond;
+    s.npcProfile = { ...npcProfile };
     s.archetype = progress.archetype;
     s.archetypeLabel = ARCHETYPE_LABELS[progress.archetype];
     s.canScheduleReturn = progress.bond >= 18;
     s.resolved = true;
+
+    // Sync updated testemunhoCristo back to street contact if this house was adopted by a Pesquisador
+    const adoptedHouse = getHouseById(s.door.id);
+    if (adoptedHouse?.ocupada && adoptedHouse.residentNpcId) {
+      const existingContact = getRpgState().livroDeArea.find(
+        (c) => c.id === adoptedHouse.residentNpcId
+      );
+      if (existingContact) {
+        upsertAreaBookContact({
+          ...existingContact,
+          bond: Math.min(100, Math.max(existingContact.bond, progress.bond)),
+          statusLabel:
+            choiceId === 'complete_return_visit'
+              ? 'Visita de Retorno Concluída'
+              : existingContact.statusLabel,
+          npcProfile: { ...npcProfile },
+        });
+      }
+    }
 
     this.saveResidentProgress();
     this.saveDailyProgress();
@@ -751,7 +926,7 @@ export class MissionLoopController {
     s.archetype = 'visita_retorno';
     s.archetypeLabel = ARCHETYPE_LABELS.visita_retorno;
     s.speakerLine = `Combinado! Fica anotado para ${getDayInfoFromISO(targetDateISO).weekdayName}, no período da ${targetPeriod === 'manha' ? 'manhã' : 'tarde'}. Esperamos vocês!`;
-    s.resultSummary = 'Visita de retorno adicionada automaticamente à Agenda Semanal e ao Mapa.';
+    s.resultSummary = 'Visita de retorno adicionada automaticamente ao Planejador e ao Mapa.';
     s.resolved = true;
 
     this.saveResidentProgress();
@@ -772,5 +947,22 @@ export class MissionLoopController {
 
   public getActiveSession(): DoorEncounterSession | null {
     return this.activeSession;
+  }
+
+  public recordReturnVisitCompleted(): DailyMissionProgress {
+    this.dailyProgress.returnVisitsDone += 1;
+    this.saveDailyProgress();
+    return this.getDailyProgress();
+  }
+
+  public resetMissionState(): void {
+    this.residentMap.clear();
+    this.activeSession = null;
+    this.dailyProgress = this.loadDailyProgress();
+    if (this.doors.length > 0) {
+      this.initDoors(this.doors);
+    } else {
+      this.rebuildMapMarkers();
+    }
   }
 }

@@ -155,12 +155,17 @@ export class TrafficSystem {
   private shadowInst: THREE.InstancedMesh | null = null;
   private disposed = false;
 
-  constructor(colliders: WorldColliders, tracker: ResourceTracker, castShadows: boolean) {
+  constructor(
+    colliders: WorldColliders,
+    tracker: ResourceTracker,
+    castShadows: boolean,
+    mobileLite = false
+  ) {
     this.group.name = 'living-neighborhood-traffic';
     this.colliders = colliders;
     this.lanes = scanClearLanes(colliders.spatialGrid);
 
-    const maxCars = Math.min(10, this.lanes.length);
+    const maxCars = Math.min(mobileLite ? 2 : 10, this.lanes.length);
     if (maxCars === 0) return;
 
     for (let i = 0; i < maxCars; i++) {
@@ -207,13 +212,14 @@ export class TrafficSystem {
     });
 
     this.syncInstances(0);
-    void this.loadSedanModel(tracker, castShadows, maxCars);
+    void this.loadSedanModel(tracker, castShadows, maxCars, mobileLite);
   }
 
   private async loadSedanModel(
     tracker: ResourceTracker,
     castShadows: boolean,
-    maxCars: number
+    maxCars: number,
+    mobileLite = false
   ): Promise<void> {
     const dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath('/draco/');
@@ -258,14 +264,35 @@ export class TrafficSystem {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
         mesh.castShadow = castShadows;
-        mesh.receiveShadow = true;
+        mesh.receiveShadow = !mobileLite;
         mesh.frustumCulled = true;
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) {
-          if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        if (mobileLite) {
+          const convertMat = (m: THREE.Material): THREE.Material => {
             const std = m as THREE.MeshStandardMaterial;
-            std.envMapIntensity = Math.max(std.envMapIntensity ?? 1.0, 1.15);
-            std.needsUpdate = true;
+            std.normalMap?.dispose();
+            std.roughnessMap?.dispose();
+            std.aoMap?.dispose();
+            std.metalnessMap?.dispose();
+            const lambert = new THREE.MeshLambertMaterial({
+              color: std.color ? std.color.clone() : 0xcccccc,
+              map: std.map ?? null,
+              transparent: std.transparent,
+              opacity: std.opacity,
+            });
+            std.dispose();
+            return lambert;
+          };
+          mesh.material = Array.isArray(mesh.material)
+            ? mesh.material.map(convertMat)
+            : convertMat(mesh.material);
+        } else {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if (m && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+              const std = m as THREE.MeshStandardMaterial;
+              std.envMapIntensity = Math.max(std.envMapIntensity ?? 1.0, 1.15);
+              std.needsUpdate = true;
+            }
           }
         }
       });

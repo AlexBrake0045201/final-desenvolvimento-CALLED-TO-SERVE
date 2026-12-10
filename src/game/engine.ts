@@ -19,7 +19,7 @@ import {
   BicycleInput,
   CyclingTargetsWorld,
 } from './bicycle';
-import { DayPeriod, subscribeCalendar } from './calendar';
+import { DayPeriod, getGameCalendarState, subscribeCalendar } from './calendar';
 import { ThirdPersonCamera } from './camera';
 import { loadMissionaryAssets, MissionaryActor } from './character';
 import { CompanionController, DialogueCompanionPose } from './companionAI';
@@ -28,6 +28,15 @@ import { ThermalGuard } from './core/ThermalGuard';
 import { DayCycleController } from './dayCycle';
 import { DroneCamera, DroneInput, DroneTelemetry } from './droneCamera';
 import { loadExternalSaoPauloMap } from './externalMap';
+import { GpsGuide3D } from './gpsGuide';
+import {
+  clearActiveGpsTarget,
+  getActiveGpsTarget,
+  getHouseById,
+  initHousePool,
+  isAutoGpsDismissed,
+  setActiveGpsTarget,
+} from './housePool';
 import {
   DailyMissionProgress,
   DialogueChoiceAction,
@@ -42,13 +51,14 @@ import {
   resolveActorSeparation,
   resolveHorizontalCollisions,
 } from './physics';
-import { subscribePlanner } from './planner';
+import { getAppointments, getPendingAppointments, subscribePlanner } from './planner';
 import {
   PedestrianApproachChoice,
   PedestrianEncounterSession,
   PedestrianSpawnerSystem,
 } from './pedestrianSystem';
 import { ResidentsSystem } from './residentsSystem';
+import { adjustSpiritLevel, getRpgState, getSpiritLevel } from './rpgState';
 import { TrafficSystem } from './trafficSystem';
 import {
   CameraPerspective,
@@ -56,16 +66,27 @@ import {
   DayPhaseId,
   DoorTarget,
   MinimapSnapshot,
+  SceneMode,
   WorldColliders,
 } from './types';
 import { buildNeighborhoodDetachedHouses } from './neighborhoodHouses';
 import { buildPlot3PilotHouse } from './pilotHouse';
+import { buildNeighborhoodChapel } from './chapelLandmark';
+import { createInteriorScenes, InteriorSceneState } from './interiorScenes';
 import { buildUrbanEnhancements, UrbanEnhancementsHandle } from './urbanLife';
 import { buildNeighborhoodVegetation, VegetationSystemHandle } from './vegetation';
 import { getCachedContactShadowMaterial } from './materials/pbrCache';
+import { detectIsMobile } from '../hooks/useIsMobile';
 
 export type PlatformMode = 'pc' | 'mobile';
-export type InteractionKind = 'bike' | 'house' | 'companion' | 'pedestrian' | null;
+export type InteractionKind = 'bike' | 'house' | 'companion' | 'pedestrian' | 'chapel' | 'chair' | null;
+
+export interface InteriorLessonContext {
+  door: DoorTarget;
+  npcId: string | null;
+  personName: string;
+  address: string;
+}
 
 export interface BikeUiState {
   nearBike: boolean;
@@ -78,7 +99,11 @@ export interface BikeUiState {
   reticleTarget: InteractionKind;
   nearDoorAddress: string | null;
   nearDoorIsHome: boolean;
+  nearDoorIsChapel: boolean;
+  nearDoorIsGpsTarget: boolean;
   nearPedestrianName: string | null;
+  sceneMode: SceneMode;
+  nearChairsToSit: boolean;
 }
 
 export interface PhotoModeUiState {
@@ -95,6 +120,14 @@ export interface PhotoCaptureResult {
   height: number;
 }
 
+export interface PrayerUiState {
+  isPraying: boolean;
+  prayerProgress: number; // 0..1 during 4s active state
+  prayerRemaining: number; // seconds left in active 4s
+  prayerCooldown: number; // seconds left in 12s cooldown
+  isMovingBonus: boolean; // true when walking/biking during active prayer
+}
+
 export interface EngineCallbacks {
   onLoadProgress: (pct: number) => void;
   onReady: (colliders: WorldColliders) => void;
@@ -104,12 +137,19 @@ export interface EngineCallbacks {
   onFrameHud: (snapshot: MinimapSnapshot) => void;
   onBikeUiChange?: (state: BikeUiState) => void;
   onPhotoModeChange?: (state: PhotoModeUiState) => void;
+  onPrayerUiChange?: (state: PrayerUiState) => void;
   onDoorEncounter?: (
     session: DoorEncounterSession | null,
     dailyProgress: DailyMissionProgress
   ) => void;
+  onDoorEntryTriggered?: (door: DoorTarget) => void;
   onPedestrianEncounter?: (session: PedestrianEncounterSession | null) => void;
   onDailyProgressChange?: (progress: DailyMissionProgress) => void;
+  onSceneModeChange?: (mode: SceneMode) => void;
+  onFadeAlphaChange?: (alpha: number) => void;
+  onLessonTriggered?: (ctx: InteriorLessonContext) => void;
+  onChapelEncounter?: (door: DoorTarget) => void;
+  onBaptismSceneReady?: (ctx: InteriorLessonContext) => void;
 }
 
 function detectSoftwareGl(): boolean {
@@ -168,8 +208,9 @@ export class CalledToServeEngine {
   private vegetation: VegetationSystemHandle | null = null;
   private urbanEnhancements: UrbanEnhancementsHandle | null = null;
   private sunLight!: THREE.DirectionalLight;
-  private hemiLight!: THREE.HemisphereLight;
-  private skyFillLight!: THREE.DirectionalLight;
+  private ambientLight: THREE.AmbientLight | null = null;
+  private hemiLight: THREE.HemisphereLight | null = null;
+  private skyFillLight: THREE.DirectionalLight | null = null;
   private composer: EffectComposer | null = null;
   private cineGradePass: CineGradePass | null = null;
   private dayCycle: DayCycleController | null = null;
@@ -177,6 +218,7 @@ export class CalledToServeEngine {
   private trafficSystem: TrafficSystem | null = null;
   private residentsSystem: ResidentsSystem | null = null;
   private pedestrianSystem: PedestrianSpawnerSystem | null = null;
+  private gpsGuide: GpsGuide3D | null = null;
   private playerSpawnPos = { x: -2.0, z: 46.5, yaw: 0.35 };
   private companionSpawnPos = { x: -3.35, z: 45.95, yaw: 0.35 };
   private unsubscribePlanner: (() => void) | null = null;
@@ -188,6 +230,39 @@ export class CalledToServeEngine {
   private currentShadowHalf = 32;
   private readonly baseFogDensity = 0.0031;
 
+  private outdoorRoot: THREE.Group | null = null;
+  private interiorScenes: InteriorSceneState | null = null;
+  private sceneMode: SceneMode = 'outdoor';
+  private activeInteriorContext: InteriorLessonContext | null = null;
+  private seatedAtLessonChairs = false;
+  private nearChairsToSit = false;
+  private savedOutdoorPose: {
+    px: number;
+    py: number;
+    pz: number;
+    pyaw: number;
+    cx: number;
+    cy: number;
+    cz: number;
+    cyaw: number;
+    camYaw: number;
+    camPitch: number;
+  } | null = null;
+  private sceneFade: {
+    phase: 'idle' | 'fading_out' | 'holding' | 'fading_in';
+    timer: number;
+    alpha: number;
+    swapped: boolean;
+    onMidpoint: (() => void) | null;
+  } = {
+    phase: 'idle',
+    timer: 0,
+    alpha: 0,
+    swapped: false,
+    onMidpoint: null,
+  };
+  private chapelDoorTarget: DoorTarget | null = null;
+
   private isRidingBike = false;
   private nearBike = false;
   private nearInteractable: InteractionKind = null;
@@ -195,10 +270,13 @@ export class CalledToServeEngine {
   private activeNearDoor: DoorTarget | null = null;
   private nearDoorAddress: string | null = null;
   private nearDoorIsHome = false;
+  private nearDoorIsChapel = false;
+  private nearDoorIsGpsTarget = false;
   private activeNearPedestrianId: string | null = null;
   private nearPedestrianName: string | null = null;
   private doorTargets: DoorTarget[] = [];
   private titleActive = true;
+  public readonly isMobileLite: boolean;
   private platformMode: PlatformMode = 'pc';
   private touchMoveX = 0;
   private touchMoveY = 0;
@@ -263,7 +341,27 @@ export class CalledToServeEngine {
     reticleTarget: null,
     nearDoorAddress: null,
     nearDoorIsHome: false,
+    nearDoorIsChapel: false,
+    nearDoorIsGpsTarget: false,
     nearPedestrianName: null,
+    sceneMode: 'outdoor',
+    nearChairsToSit: false,
+  };
+
+  private static readonly MENTAL_PRAYER_DURATION = 4.0;
+  private static readonly MENTAL_PRAYER_COOLDOWN = 12.0;
+  private isPraying = false;
+  private prayerElapsed = 0;
+  private prayerCooldown = 0;
+  private isMovingDuringPrayer = false;
+  private prevPrayerPlayerX = 0;
+  private prevPrayerPlayerZ = 0;
+  private lastEmittedPrayerUi: PrayerUiState = {
+    isPraying: false,
+    prayerProgress: 0,
+    prayerRemaining: 0,
+    prayerCooldown: 0,
+    isMovingBonus: false,
   };
 
   private keys = new Set<string>();
@@ -314,16 +412,22 @@ export class CalledToServeEngine {
   };
   private readonly collisionScratch = { x: 0, z: 0 };
 
-  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+  constructor(
+    container: HTMLElement,
+    callbacks: EngineCallbacks,
+    isMobileLite: boolean = detectIsMobile()
+  ) {
     this.container = container;
     this.callbacks = callbacks;
-    this.platformMode = this.thermalGuard.isMobileDevice ? 'mobile' : 'pc';
+    this.isMobileLite = isMobileLite;
+    this.platformMode = this.isMobileLite || this.thermalGuard.isMobileDevice ? 'mobile' : 'pc';
+    this.thermalGuard.setPlatformMode(this.platformMode);
   }
 
   public async start(): Promise<void> {
     this.disposed = false;
     this.contextLost = false;
-    this.isSoftwareGl = detectSoftwareGl();
+    this.isSoftwareGl = this.isMobileLite ? false : detectSoftwareGl();
     this.thermalGuard.setSoftwareGl(this.isSoftwareGl);
 
     const width = this.container.clientWidth || window.innerWidth;
@@ -334,10 +438,16 @@ export class CalledToServeEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.88;
-    this.renderer.setPixelRatio(this.thermalGuard.getTargetPixelRatio(this.platformMode));
+    this.renderer.setPixelRatio(
+      this.isMobileLite ? 1 : this.thermalGuard.getTargetPixelRatio(this.platformMode)
+    );
     this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobileLite;
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.type = this.thermalGuard.isMobileDevice
+        ? THREE.PCFShadowMap
+        : THREE.PCFSoftShadowMap;
+    }
 
     const canvas = this.renderer.domElement;
     canvas.style.display = 'block';
@@ -345,58 +455,83 @@ export class CalledToServeEngine {
     canvas.style.height = '100%';
     this.container.appendChild(canvas);
 
-    // Scene, Golden Hour Aerial Perspective Fog & Distant Horizon
+    // Scene & Fog (Desktop uses full 980m aerial FogExp2; Mobile Lite uses far=80 linear Fog)
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
-    this.scene.fog = new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+    this.scene.fog = this.isMobileLite
+      ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
+      : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.15, 980);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.15, this.isMobileLite ? 80 : 980);
 
-    // Pre-baked Multi-Phase Outdoor Sky/Sun/Ground IBL Reflection Maps (Morning, Noon, Golden, Night)
-    const dayEnvSet = buildDayCycleEnvironmentSet(this.renderer, this.resourceTracker);
-    this.scene.environment = dayEnvSet.morning.texture;
-    this.scene.environmentIntensity = 0.65;
+    // Pre-baked IBL Reflection Maps (Desktop only — skipped on Mobile Lite to prevent ReadPixels GPU stalls)
+    const dayEnvSet = this.isMobileLite
+      ? null
+      : buildDayCycleEnvironmentSet(
+          this.renderer,
+          this.resourceTracker,
+          this.thermalGuard.isMobileDevice
+        );
+    this.scene.environment = dayEnvSet ? dayEnvSet.morning.texture : null;
+    this.scene.environmentIntensity = dayEnvSet ? 0.65 : 0;
 
-    // Procedural Full-Day Sky Dome with Soft Clouds, Stars & Moon
-    this.atmosphericSky = createAtmosphericSky(SUN_DIRECTION);
-    this.scene.add(this.atmosphericSky.mesh);
-    this.resourceTracker.trackCleanup(() => this.atmosphericSky?.dispose());
+    // Procedural Full-Day Sky Dome (Desktop only)
+    if (!this.isMobileLite) {
+      this.atmosphericSky = createAtmosphericSky(SUN_DIRECTION);
+      this.scene.add(this.atmosphericSky.mesh);
+      this.resourceTracker.trackCleanup(() => this.atmosphericSky?.dispose());
+    } else {
+      this.atmosphericSky = null;
+    }
 
-    // Floating Golden Hour dust/pollen motes (ThermalGuard-budgeted)
-    const dustCount = this.isSoftwareGl ? 0 : this.platformMode === 'mobile' ? 90 : 220;
+    // Floating Golden Hour dust/pollen motes (Desktop only)
+    const dustCount = this.isMobileLite || this.isSoftwareGl ? 0 : 220;
     this.dustMotes = createDustMotesSystem(dustCount, this.resourceTracker);
     if (this.dustMotes) {
       this.scene.add(this.dustMotes.points);
     }
 
-    // Subtle cool-sky vs warm-earth HemisphereLight (preserves folds on white shirts & concrete)
-    this.hemiLight = new THREE.HemisphereLight(0x7695b8, 0x3b2f23, 0.44);
-    this.scene.add(this.hemiLight);
+    // Lighting: Mobile Lite uses single AmbientLight + shadowless DirectionalLight; Desktop keeps full Hemisphere + Sun + SkyFill
+    if (this.isMobileLite) {
+      this.ambientLight = new THREE.AmbientLight(0xdcd6ca, 0.78);
+      this.scene.add(this.ambientLight);
+      this.hemiLight = null;
+    } else {
+      this.ambientLight = null;
+      this.hemiLight = new THREE.HemisphereLight(0x7695b8, 0x3b2f23, 0.44);
+      this.scene.add(this.hemiLight);
+    }
 
     const shadowHalf = 26;
     const initialShadowRes = this.thermalGuard.getShadowMapResolution(this.platformMode);
-    this.sunLight = new THREE.DirectionalLight(0xffe4bd, 2.55);
+    this.sunLight = new THREE.DirectionalLight(0xffe4bd, this.isMobileLite ? 1.85 : 2.55);
     this.sunLight.position.copy(SUN_DIRECTION).multiplyScalar(78);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(initialShadowRes, initialShadowRes);
-    this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 160;
-    this.sunLight.shadow.camera.left = -shadowHalf;
-    this.sunLight.shadow.camera.right = shadowHalf;
-    this.sunLight.shadow.camera.top = shadowHalf;
-    this.sunLight.shadow.camera.bottom = -shadowHalf;
-    this.sunLight.shadow.radius = 2.2;
-    this.sunLight.shadow.bias = -0.00025;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobileLite;
+    if (this.sunLight.castShadow) {
+      this.sunLight.shadow.mapSize.set(initialShadowRes, initialShadowRes);
+      this.sunLight.shadow.camera.near = 2;
+      this.sunLight.shadow.camera.far = 160;
+      this.sunLight.shadow.camera.left = -shadowHalf;
+      this.sunLight.shadow.camera.right = shadowHalf;
+      this.sunLight.shadow.camera.top = shadowHalf;
+      this.sunLight.shadow.camera.bottom = -shadowHalf;
+      this.sunLight.shadow.radius = 2.2;
+      this.sunLight.shadow.bias = -0.00025;
+      this.sunLight.shadow.normalBias = 0.025;
+    }
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.skyFillLight = new THREE.DirectionalLight(0x7a9ec7, 0.14);
-    this.skyFillLight.position.set(-SUN_DIRECTION.x * 38, 22, -SUN_DIRECTION.z * 38);
-    this.scene.add(this.skyFillLight);
+    if (!this.isMobileLite) {
+      this.skyFillLight = new THREE.DirectionalLight(0x7a9ec7, 0.14);
+      this.skyFillLight.position.set(-SUN_DIRECTION.x * 38, 22, -SUN_DIRECTION.z * 38);
+      this.scene.add(this.skyFillLight);
+    } else {
+      this.skyFillLight = null;
+    }
 
-    // Single-Pass Cinematic Post-Processing (GPU hardware path): RenderPass -> CineGradePass
-    if (!this.isSoftwareGl) {
+    // Single-Pass Cinematic Post-Processing (desktop GPU path only; skipped on Mobile Lite)
+    if (!this.isSoftwareGl && !this.isMobileLite && !this.thermalGuard.isMobileDevice) {
       const pr = this.renderer.getPixelRatio();
       const composer = new EffectComposer(this.renderer);
       composer.setPixelRatio(pr);
@@ -407,7 +542,7 @@ export class CalledToServeEngine {
 
       const cinePass = new CineGradePass({
         exposure: 0.88,
-        bloomIntensity: this.platformMode === 'mobile' ? 0.12 : 0.16,
+        bloomIntensity: 0.16,
         vignetteStrength: 0.17,
       });
       cinePass.setPixelSize(width, height, pr);
@@ -426,13 +561,14 @@ export class CalledToServeEngine {
     this.dayCycle = new DayCycleController({
       scene: this.scene,
       sunLight: this.sunLight,
+      ambientLight: this.ambientLight,
       hemiLight: this.hemiLight,
       skyFillLight: this.skyFillLight,
       sky: this.atmosphericSky,
       envSet: dayEnvSet,
       cineGradePass: this.cineGradePass,
       tracker: this.resourceTracker,
-      isMobile: this.platformMode === 'mobile',
+      isMobile: this.isMobileLite || this.platformMode === 'mobile',
     });
 
     // Load External São Paulo Neighborhood GLB Directly via GLTFLoader
@@ -452,7 +588,8 @@ export class CalledToServeEngine {
           this.callbacks.onLoadProgress(Math.round(pct * 0.65));
         },
         this.resourceTracker,
-        pbrTexSize
+        pbrTexSize,
+        this.isMobileLite
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -464,15 +601,23 @@ export class CalledToServeEngine {
       return;
     }
 
+    this.outdoorRoot = new THREE.Group();
+    this.outdoorRoot.name = 'cts-outdoor-city';
+    this.scene.add(this.outdoorRoot);
+
     this.worldColliders = loadedMap.colliders;
     this.companionAI.initWorld(this.worldColliders);
-    this.scene.add(loadedMap.group);
+    this.outdoorRoot.add(loadedMap.group);
     this.resourceTracker.trackCleanup(() => loadedMap.dispose());
 
-    // 3-Layer False Infinity Vista Ring (distant blocks -> forested hills -> Serra skyline)
-    this.vistaRing = createVistaRing(this.resourceTracker, maxAniso);
-    this.scene.add(this.vistaRing.group);
-    this.resourceTracker.trackCleanup(() => this.vistaRing?.dispose());
+    // 3-Layer False Infinity Vista Ring (Desktop only — Mobile Lite fogs cleanly at far=80)
+    if (!this.isMobileLite) {
+      this.vistaRing = createVistaRing(this.resourceTracker, maxAniso);
+      this.outdoorRoot.add(this.vistaRing.group);
+      this.resourceTracker.trackCleanup(() => this.vistaRing?.dispose());
+    } else {
+      this.vistaRing = null;
+    }
 
     // Single InstancedMesh multiplicative contact shadows under parked neighborhood cars
     if (loadedMap.parkedCarShadows.length > 0) {
@@ -507,9 +652,11 @@ export class CalledToServeEngine {
         carShadowInst.setMatrixAt(i, dummy.matrix);
       }
       carShadowInst.instanceMatrix.needsUpdate = true;
-      this.scene.add(carShadowInst);
+      this.outdoorRoot.add(carShadowInst);
       this.resourceTracker.trackObject(carShadowInst);
     }
+
+    const allowShadows = !this.isSoftwareGl && !this.isMobileLite;
 
     // Build instanced organic Brazilian trees & safe lawn shrubs on extracted GLB anchors
     this.vegetation = buildNeighborhoodVegetation({
@@ -519,29 +666,48 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: !this.isSoftwareGl,
+      castShadows: allowShadows,
       resourceTracker: this.resourceTracker,
+      mobileLite: this.isMobileLite,
     });
-    this.scene.add(this.vegetation.group);
+    this.outdoorRoot.add(this.vegetation.group);
     this.resourceTracker.trackCleanup(() => this.vegetation?.dispose());
 
     // Casa-Piloto do Plot_3 (Casa 1) em estilo residencial brasileiro contemporâneo
-    const pilotHouse = buildPlot3PilotHouse(maxAniso, !this.isSoftwareGl, this.resourceTracker);
-    this.scene.add(pilotHouse.group);
+    const pilotHouse = buildPlot3PilotHouse(
+      maxAniso,
+      allowShadows,
+      this.resourceTracker,
+      this.isMobileLite
+    );
+    this.outdoorRoot.add(pilotHouse.group);
     this.resourceTracker.trackCleanup(() => pilotHouse.dispose());
 
     // Demais casas isoladas do bairro em estilo residencial brasileiro contemporâneo
     const neighborhoodHouses = buildNeighborhoodDetachedHouses(
       loadedMap.detachedHouseSlots,
       maxAniso,
-      !this.isSoftwareGl,
+      allowShadows,
       loadedMap.colliders.spatialGrid,
-      this.resourceTracker
+      this.resourceTracker,
+      this.isMobileLite
     );
-    this.scene.add(neighborhoodHouses.group);
+    this.outdoorRoot.add(neighborhoodHouses.group);
     this.resourceTracker.trackCleanup(() => neighborhoodHouses.dispose());
 
-    this.doorTargets = [pilotHouse.doorTarget, ...neighborhoodHouses.doorTargets];
+    // Capela da Vila Mariana + Pia Batismal
+    const chapel = buildNeighborhoodChapel({
+      colliders: loadedMap.colliders,
+      detachedHouseSlots: loadedMap.detachedHouseSlots,
+      castShadows: allowShadows,
+      resourceTracker: this.resourceTracker,
+      mobileLite: this.isMobileLite,
+    });
+    this.outdoorRoot.add(chapel.group);
+    this.resourceTracker.trackCleanup(() => chapel.dispose());
+    this.chapelDoorTarget = chapel.doorTarget;
+
+    this.doorTargets = [pilotHouse.doorTarget, chapel.doorTarget, ...neighborhoodHouses.doorTargets];
 
     // Vida urbana: bosques nos quarteirões, Praça Central e Quadra da Escola (Plot_3)
     this.urbanEnhancements = buildUrbanEnhancements({
@@ -550,10 +716,11 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: !this.isSoftwareGl,
+      castShadows: allowShadows,
       resourceTracker: this.resourceTracker,
+      mobileLite: this.isMobileLite,
     });
-    this.scene.add(this.urbanEnhancements.group);
+    this.outdoorRoot.add(this.urbanEnhancements.group);
     this.resourceTracker.trackCleanup(() => this.urbanEnhancements?.dispose());
 
     // Register night lights, glowing house windows, and live mission loop
@@ -583,6 +750,7 @@ export class CalledToServeEngine {
       ]);
     }
 
+    initHousePool(this.doorTargets, loadedMap.colliders);
     this.missionLoop.initDoors(this.doorTargets);
     this.callbacks.onDailyProgressChange?.(this.missionLoop.getDailyProgress());
     this.unsubscribePlanner = subscribePlanner(() => {
@@ -593,21 +761,30 @@ export class CalledToServeEngine {
       this.callbacks.onDailyProgressChange?.(this.missionLoop.getDailyProgress());
     });
 
-    // Living Neighborhood: calm instanced street traffic & day-active residents
+    this.gpsGuide = new GpsGuide3D();
+    this.outdoorRoot.add(this.gpsGuide.group);
+    this.resourceTracker.trackCleanup(() => {
+      this.gpsGuide?.dispose();
+      this.gpsGuide = null;
+    });
+
+    // Living Neighborhood: calm instanced street traffic & day-active residents (capped on Mobile Lite)
     this.trafficSystem = new TrafficSystem(
       loadedMap.colliders,
       this.resourceTracker,
-      !this.isSoftwareGl
+      allowShadows,
+      this.isMobileLite
     );
-    this.scene.add(this.trafficSystem.group);
+    this.outdoorRoot.add(this.trafficSystem.group);
 
     this.residentsSystem = new ResidentsSystem(
       loadedMap.colliders,
       this.doorTargets,
       this.resourceTracker,
-      !this.isSoftwareGl
+      allowShadows,
+      this.isMobileLite
     );
-    this.scene.add(this.residentsSystem.group);
+    this.outdoorRoot.add(this.residentsSystem.group);
 
     // Load Real Rigged Humanoid GLB Models & Skeletal Animations
     let assets;
@@ -625,6 +802,9 @@ export class CalledToServeEngine {
     }
     if (this.disposed) return;
 
+    this.interiorScenes = createInteriorScenes(assets, this.isMobileLite);
+    this.scene.add(this.interiorScenes.group);
+
     // Spawn Player Missionary (Élder Oliveira) & Companion (Élder Santos) at validated clear terrain coords
     const { playerSpawn, companionSpawn } = loadedMap;
     this.playerSpawnPos = { ...playerSpawn };
@@ -639,9 +819,10 @@ export class CalledToServeEngine {
         initialX: playerSpawn.x,
         initialZ: playerSpawn.z,
         initialYaw: playerSpawn.yaw,
+        mobileLite: this.isMobileLite,
         onFootstep: (isRunning, foot, wx, wz) => {
           if (!this.worldColliders) return;
-          const surface = this.getSurfaceAt(wx, wz);
+          const surface = this.sceneMode === 'outdoor' ? this.getSurfaceAt(wx, wz) : 'sidewalk';
           this.audio.playFootstep(surface, isRunning, false, foot, wx, wz);
         },
       },
@@ -664,9 +845,10 @@ export class CalledToServeEngine {
         initialZ: companionSpawn.z,
         initialYaw: companionSpawn.yaw,
         useIdleVariation: true,
+        mobileLite: this.isMobileLite,
         onFootstep: (isRunning, foot, wx, wz) => {
           if (!this.worldColliders) return;
-          const surface = this.getSurfaceAt(wx, wz);
+          const surface = this.sceneMode === 'outdoor' ? this.getSurfaceAt(wx, wz) : 'sidewalk';
           this.audio.playFootstep(surface, isRunning, true, foot, wx, wz);
         },
       },
@@ -693,10 +875,11 @@ export class CalledToServeEngine {
       bikeSpawn.yaw,
       contactShadowTex,
       maxAniso,
-      this.resourceTracker
+      this.resourceTracker,
+      this.isMobileLite
     );
     this.bicycle.snapToGround(this.worldColliders);
-    this.scene.add(this.bicycle.root);
+    this.outdoorRoot.add(this.bicycle.root);
 
     // Street Pedestrian Spawner ("Amigos da Igreja") reusing Elder humanoid mesh
     this.pedestrianSystem = new PedestrianSpawnerSystem(
@@ -704,11 +887,14 @@ export class CalledToServeEngine {
       this.worldColliders,
       this.resourceTracker,
       maxAniso,
-      !this.isSoftwareGl
+      allowShadows,
+      this.isMobileLite
     );
-    this.scene.add(this.pedestrianSystem.group);
+    this.outdoorRoot.add(this.pedestrianSystem.group);
 
     this.resourceTracker.trackCleanup(() => {
+      this.interiorScenes?.dispose();
+      this.interiorScenes = null;
       this.player?.dispose();
       this.companion?.dispose();
       this.bicycle?.dispose();
@@ -730,7 +916,7 @@ export class CalledToServeEngine {
       0
     );
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.isMobileLite && !this.thermalGuard.isMobileDevice) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -755,6 +941,7 @@ export class CalledToServeEngine {
     this.activeNearDoor = null;
     this.nearDoorAddress = null;
     this.nearDoorIsHome = false;
+    this.nearDoorIsGpsTarget = false;
     this.activeNearPedestrianId = null;
     this.nearPedestrianName = null;
     this.dialogueFocusActive = false;
@@ -763,6 +950,20 @@ export class CalledToServeEngine {
     this.bikeTransition.phase = 'idle';
     this.bikeTransition.timer = 0;
     this.bikeTransition.eyelidAmount = 0;
+    this.isPraying = false;
+    this.prayerElapsed = 0;
+    this.prayerCooldown = 0;
+    this.isMovingDuringPrayer = false;
+    this.sceneMode = 'outdoor';
+    this.activeInteriorContext = null;
+    this.seatedAtLessonChairs = false;
+    this.nearChairsToSit = false;
+    this.nearDoorIsChapel = false;
+    this.chapelDoorTarget = null;
+    this.sceneFade = { phase: 'idle', timer: 0, alpha: 0, swapped: false, onMidpoint: null };
+    this.callbacks.onFadeAlphaChange?.(0);
+    this.callbacks.onSceneModeChange?.('outdoor');
+    this.emitPrayerUiIfNeeded(true);
     this.titleActive = true;
     await this.start();
   }
@@ -850,7 +1051,7 @@ export class CalledToServeEngine {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const pr = this.getTargetPixelRatio(mode);
+    const pr = this.isMobileLite ? 1 : this.getTargetPixelRatio(mode);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
 
@@ -863,7 +1064,7 @@ export class CalledToServeEngine {
       this.cineGradePass.uniforms.uBloomIntensity.value = mode === 'mobile' ? 0.18 : 0.24;
     }
 
-    if (this.sunLight && !this.isSoftwareGl) {
+    if (this.sunLight && !this.isSoftwareGl && !this.isMobileLite) {
       const targetShadowRes = this.thermalGuard.getShadowMapResolution(mode);
       if (this.sunLight.shadow.mapSize.x !== targetShadowRes) {
         this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
@@ -983,11 +1184,25 @@ export class CalledToServeEngine {
       this.titleActive ||
       this.inputPaused ||
       this.photoModeActive ||
-      this.isDialogueActive()
+      this.isDialogueActive() ||
+      this.sceneFade.phase !== 'idle'
     ) {
       return null;
     }
     this.audio.unlock();
+
+    if (this.sceneMode === 'house_interior') {
+      if (!this.seatedAtLessonChairs && this.nearChairsToSit) {
+        this.seatEldersAndStartLesson();
+        return 'chair';
+      }
+      return null;
+    }
+
+    if (this.sceneMode !== 'outdoor') {
+      return null;
+    }
+
     if (this.isRidingBike) {
       this.tryToggleBicycle();
       return 'bike';
@@ -1012,7 +1227,7 @@ export class CalledToServeEngine {
     }
     if (this.activeNearDoor) {
       this.openActiveDoorEncounter();
-      return 'house';
+      return this.activeNearDoor.isChapel ? 'chapel' : 'house';
     }
     if (livePed) {
       this.openActivePedestrianEncounter();
@@ -1062,16 +1277,115 @@ export class CalledToServeEngine {
     this.callbacks.onPedestrianEncounter?.(updated);
   }
 
+  public triggerMentalPrayer(): boolean {
+    if (
+      this.titleActive ||
+      this.inputPaused ||
+      this.photoModeActive ||
+      this.isDialogueActive() ||
+      !this.player ||
+      this.disposed
+    ) {
+      return false;
+    }
+    if (this.isPraying || this.prayerCooldown > 0 || getSpiritLevel() >= 100) {
+      return false;
+    }
+
+    this.audio.unlock();
+    this.audio.playMentalPrayerSound();
+    this.isPraying = true;
+    this.prayerElapsed = 0;
+    this.isMovingDuringPrayer = false;
+    this.prevPrayerPlayerX = this.player.x;
+    this.prevPrayerPlayerZ = this.player.z;
+    this.emitPrayerUiIfNeeded(true);
+    return true;
+  }
+
+  private updateMentalPrayer(dt: number, activeGameplay: boolean): void {
+    if (!this.player) return;
+
+    if (activeGameplay) {
+      if (this.isPraying) {
+        const dx = this.player.x - this.prevPrayerPlayerX;
+        const dz = this.player.z - this.prevPrayerPlayerZ;
+        this.prevPrayerPlayerX = this.player.x;
+        this.prevPrayerPlayerZ = this.player.z;
+
+        const moveSpeed = Math.hypot(dx, dz) / Math.max(dt, 0.0001);
+        const isMoving = moveSpeed > 0.35;
+        this.isMovingDuringPrayer = isMoving;
+
+        const remainingTime = Math.max(
+          0,
+          CalledToServeEngine.MENTAL_PRAYER_DURATION - this.prayerElapsed
+        );
+        const stepDt = Math.min(dt, remainingTime);
+        this.prayerElapsed += stepDt;
+
+        // +12% over 4s when moving (3%/s), +6% over 4s when stationary (1.5%/s)
+        const ratePerSec = isMoving ? 3.0 : 1.5;
+        adjustSpiritLevel(ratePerSec * stepDt);
+
+        if (this.prayerElapsed >= CalledToServeEngine.MENTAL_PRAYER_DURATION - 1e-4) {
+          this.isPraying = false;
+          this.prayerElapsed = 0;
+          this.isMovingDuringPrayer = false;
+          this.prayerCooldown = CalledToServeEngine.MENTAL_PRAYER_COOLDOWN;
+        }
+      } else if (this.prayerCooldown > 0) {
+        this.prayerCooldown = Math.max(0, this.prayerCooldown - dt);
+      }
+    }
+
+    this.player.updatePrayerAura(dt, this.isPraying && !this.titleActive);
+    this.emitPrayerUiIfNeeded(false);
+  }
+
+  private emitPrayerUiIfNeeded(force: boolean): void {
+    if (!this.callbacks.onPrayerUiChange) return;
+
+    const prayerProgress = this.isPraying
+      ? Math.min(1, this.prayerElapsed / CalledToServeEngine.MENTAL_PRAYER_DURATION)
+      : 0;
+    const prayerRemaining = this.isPraying
+      ? Math.max(0, CalledToServeEngine.MENTAL_PRAYER_DURATION - this.prayerElapsed)
+      : 0;
+    const prayerCooldown = Math.max(0, this.prayerCooldown);
+    const prev = this.lastEmittedPrayerUi;
+
+    if (
+      !force &&
+      prev.isPraying === this.isPraying &&
+      prev.isMovingBonus === this.isMovingDuringPrayer &&
+      Math.abs(prev.prayerProgress - prayerProgress) < 0.012 &&
+      Math.abs(prev.prayerCooldown - prayerCooldown) < 0.08 &&
+      (prev.prayerCooldown === 0) === (prayerCooldown === 0)
+    ) {
+      return;
+    }
+
+    const next: PrayerUiState = {
+      isPraying: this.isPraying,
+      prayerProgress,
+      prayerRemaining,
+      prayerCooldown,
+      isMovingBonus: this.isMovingDuringPrayer,
+    };
+    this.lastEmittedPrayerUi = next;
+    this.callbacks.onPrayerUiChange(next);
+  }
+
   public confirmPedestrianVisit(): PedestrianEncounterSession | null {
     if (!this.pedestrianSystem) return null;
     this.audio.unlock();
     const completed = this.pedestrianSystem.confirmLesson1Visit();
     if (completed) {
-      this.audio.playDoorInteractionSound('complete');
-      this.dialogueFocusActive = false;
-      this.player?.setFirstPersonMode(this.thirdPersonCam.isFirstPerson());
-      this.thirdPersonCam.beginDialogueExitTransition(this.camera);
-      this.callbacks.onPedestrianEncounter?.(null);
+      this.audio.playDoorInteractionSound(
+        completed.attemptOutcome === 'accepted' ? 'complete' : 'chime'
+      );
+      this.callbacks.onPedestrianEncounter?.(completed);
     }
     return completed;
   }
@@ -1087,9 +1401,492 @@ export class CalledToServeEngine {
     this.callbacks.onPedestrianEncounter?.(null);
   }
 
-  public openActiveDoorEncounter(): boolean {
-    if (!this.activeNearDoor || this.titleActive || this.photoModeActive) return false;
+  public getChapelDoorTarget(): DoorTarget | null {
+    return this.chapelDoorTarget ? { ...this.chapelDoorTarget } : null;
+  }
+
+  public getSceneMode(): SceneMode {
+    return this.sceneMode;
+  }
+
+  private startSceneFade(onMidpoint: () => void): void {
+    if (this.sceneFade.phase !== 'idle') return;
+    this.keys.clear();
+    this.isDragging = false;
+    this.clearFocusZoom();
+    this.resetTouchInputs();
+    this.sceneFade = {
+      phase: 'fading_out',
+      timer: 0,
+      alpha: 0,
+      swapped: false,
+      onMidpoint,
+    };
+    this.callbacks.onFadeAlphaChange?.(0);
+  }
+
+  private updateSceneFade(dt: number): void {
+    const f = this.sceneFade;
+    if (f.phase === 'idle') return;
+
+    // Total transition: 0.30s fade-out + 0.10s hold + 0.30s fade-in = 0.70s
+    f.timer += dt;
+    if (f.phase === 'fading_out') {
+      const t = Math.min(1, f.timer / 0.3);
+      f.alpha = t * t * (3 - 2 * t);
+      this.callbacks.onFadeAlphaChange?.(f.alpha);
+      if (t >= 1) {
+        f.alpha = 1;
+        f.phase = 'holding';
+        f.timer = 0;
+        if (!f.swapped) {
+          f.swapped = true;
+          f.onMidpoint?.();
+        }
+        this.callbacks.onFadeAlphaChange?.(1);
+      }
+    } else if (f.phase === 'holding') {
+      f.alpha = 1;
+      if (f.timer >= 0.1) {
+        f.phase = 'fading_in';
+        f.timer = 0;
+      }
+    } else if (f.phase === 'fading_in') {
+      const t = Math.min(1, f.timer / 0.3);
+      const eased = t * t * (3 - 2 * t);
+      f.alpha = 1 - eased;
+      this.callbacks.onFadeAlphaChange?.(f.alpha);
+      if (t >= 1) {
+        f.alpha = 0;
+        f.phase = 'idle';
+        f.timer = 0;
+        f.onMidpoint = null;
+        this.callbacks.onFadeAlphaChange?.(0);
+      }
+    }
+  }
+
+  private saveCurrentOutdoorPose(door: DoorTarget): void {
+    if (!this.player || !this.companion || !this.worldColliders) return;
+    if (this.isRidingBike && this.bicycle) {
+      this.isRidingBike = false;
+      this.bicycle.speed = 0;
+      this.bicycle.isRiding = false;
+      this.bicycle.isPedaling = false;
+      this.bicycle.leanAngle = -0.075;
+      this.bicycle.syncVisualTransforms();
+      this.player.exitBikePose();
+    }
+    const yaw = door.facingYaw ?? this.player.yaw;
+    const outX = door.x + Math.sin(yaw) * 1.9;
+    const outZ = door.z + Math.cos(yaw) * 1.9;
+    const outY = this.worldColliders.groundHeightAt(outX, outZ);
+    this.savedOutdoorPose = {
+      px: outX,
+      py: outY,
+      pz: outZ,
+      pyaw: yaw,
+      cx: outX - Math.cos(yaw) * 0.9,
+      cy: outY,
+      cz: outZ + Math.sin(yaw) * 0.9,
+      cyaw: yaw,
+      camYaw: this.thirdPersonCam.yaw,
+      camPitch: this.thirdPersonCam.pitch,
+    };
+  }
+
+  private applyIndoorLighting(): void {
+    this.scene.background = new THREE.Color(0x282623);
+    this.scene.fog = null;
+    this.sunLight.position.set(-4.2, 5.2, 2.4);
+    this.sunLight.target.position.set(0, 0.8, -0.5);
+    this.sunLight.target.updateMatrixWorld();
+    this.sunLight.color.setHex(0xfff1dc);
+    this.sunLight.intensity = this.isMobileLite ? 1.35 : 1.45;
+    if (this.ambientLight) {
+      this.ambientLight.color.setHex(0xeee7da);
+      this.ambientLight.intensity = 1.05;
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.setHex(0xfff4e2);
+      this.hemiLight.groundColor.setHex(0x6e5b47);
+      this.hemiLight.intensity = 0.88;
+    }
+    if (this.skyFillLight) {
+      this.skyFillLight.color.setHex(0xd9e8f7);
+      this.skyFillLight.intensity = 0.25;
+    }
+  }
+
+  public enterHouseInterior(ctx: InteriorLessonContext): void {
+    if (
+      !this.player ||
+      !this.companion ||
+      !this.interiorScenes ||
+      this.sceneMode !== 'outdoor' ||
+      this.sceneFade.phase !== 'idle'
+    ) {
+      return;
+    }
+
     this.audio.unlock();
+    this.audio.playDoorInteractionSound('knock');
+    this.saveCurrentOutdoorPose(ctx.door);
+
+    this.startSceneFade(() => {
+      if (!this.player || !this.companion || !this.interiorScenes || !this.outdoorRoot) return;
+      this.audio.playDoorTransitionSound();
+      this.activeInteriorContext = ctx;
+      this.seatedAtLessonChairs = false;
+      this.nearChairsToSit = false;
+      this.sceneMode = 'house_interior';
+
+      this.outdoorRoot.visible = false;
+      if (this.atmosphericSky) this.atmosphericSky.mesh.visible = false;
+      if (this.dustMotes) this.dustMotes.points.visible = false;
+
+      this.interiorScenes.setMode('house_interior');
+      this.interiorScenes.setChairsHighlighted(true);
+      this.applyIndoorLighting();
+
+      const sp = this.interiorScenes.spawnPos;
+      const csp = this.interiorScenes.companionSpawnPos;
+      this.player.setFirstPersonMode(false);
+      this.player.setSeatedMode(false);
+      this.player.x = sp.x;
+      this.player.y = 0;
+      this.player.z = sp.z;
+      this.player.yaw = sp.yaw;
+      this.player.vx = 0;
+      this.player.vz = 0;
+      this.player.syncTransform();
+
+      this.companion.setSeatedMode(false);
+      this.companion.x = csp.x;
+      this.companion.y = 0;
+      this.companion.z = csp.z;
+      this.companion.yaw = csp.yaw;
+      this.companion.vx = 0;
+      this.companion.vz = 0;
+      this.companion.syncTransform();
+
+      this.thirdPersonCam.setPerspective('ots');
+      this.thirdPersonCam.snapBehind(
+        sp.yaw,
+        sp.x,
+        0,
+        sp.z,
+        this.interiorScenes.houseColliders,
+        false
+      );
+      this.callbacks.onSceneModeChange?.('house_interior');
+      this.emitBikeUiIfNeeded();
+    });
+  }
+
+  public enterBaptismRoom(ctx: InteriorLessonContext): void {
+    if (
+      !this.player ||
+      !this.companion ||
+      !this.interiorScenes ||
+      this.sceneMode !== 'outdoor' ||
+      this.sceneFade.phase !== 'idle'
+    ) {
+      return;
+    }
+
+    this.audio.unlock();
+    this.audio.playDoorTransitionSound();
+    this.saveCurrentOutdoorPose(ctx.door);
+
+    this.startSceneFade(() => {
+      if (!this.player || !this.companion || !this.interiorScenes || !this.outdoorRoot) return;
+      this.activeInteriorContext = ctx;
+      this.seatedAtLessonChairs = false;
+      this.nearChairsToSit = false;
+      this.sceneMode = 'baptism_room';
+
+      this.outdoorRoot.visible = false;
+      if (this.atmosphericSky) this.atmosphericSky.mesh.visible = false;
+      if (this.dustMotes) this.dustMotes.points.visible = false;
+
+      this.interiorScenes.setMode('baptism_room');
+      this.applyIndoorLighting();
+
+      const bp = this.interiorScenes.baptismPlayerPose;
+      const bc = this.interiorScenes.baptismCompanionPose;
+      this.player.setFirstPersonMode(false);
+      this.player.setSeatedMode(false);
+      this.player.x = bp.x;
+      this.player.y = 0;
+      this.player.z = bp.z;
+      this.player.yaw = bp.yaw;
+      this.player.vx = 0;
+      this.player.vz = 0;
+      this.player.syncTransform();
+
+      this.companion.setSeatedMode(false);
+      this.companion.x = bc.x;
+      this.companion.y = 0;
+      this.companion.z = bc.z;
+      this.companion.yaw = bc.yaw;
+      this.companion.vx = 0;
+      this.companion.vz = 0;
+      this.companion.syncTransform();
+
+      this.thirdPersonCam.setPerspective('ots');
+      this.thirdPersonCam.yaw = 0.08;
+      this.thirdPersonCam.pitch = 0.22;
+      this.thirdPersonCam.snapBehind(
+        0.08,
+        0,
+        0.35,
+        0.9,
+        this.interiorScenes.baptismColliders,
+        false
+      );
+
+      this.audio.playWaterBaptismSound();
+      this.callbacks.onSceneModeChange?.('baptism_room');
+      this.callbacks.onBaptismSceneReady?.(ctx);
+      this.emitBikeUiIfNeeded();
+    });
+  }
+
+  public seatEldersAndStartLesson(): void {
+    if (
+      this.sceneMode !== 'house_interior' ||
+      this.seatedAtLessonChairs ||
+      !this.player ||
+      !this.companion ||
+      !this.interiorScenes ||
+      !this.activeInteriorContext
+    ) {
+      return;
+    }
+
+    const [slot0, slot1] = this.interiorScenes.chairSlots;
+    this.seatedAtLessonChairs = true;
+    this.nearChairsToSit = false;
+    this.interiorScenes.setChairsHighlighted(false);
+
+    this.player.vx = 0;
+    this.player.vz = 0;
+    this.player.x = slot0.x;
+    this.player.y = 0;
+    this.player.z = slot0.z;
+    this.player.yaw = slot0.yaw;
+    this.player.setSeatedMode(true, slot0.seatY);
+    this.player.syncTransform();
+
+    this.companion.vx = 0;
+    this.companion.vz = 0;
+    this.companion.x = slot1.x;
+    this.companion.y = 0;
+    this.companion.z = slot1.z;
+    this.companion.yaw = slot1.yaw;
+    this.companion.setSeatedMode(true, slot1.seatY);
+    this.companion.syncTransform();
+
+    this.keys.clear();
+    this.resetTouchInputs();
+    this.audio.playDoorInteractionSound('chime');
+    this.callbacks.onLessonTriggered?.(this.activeInteriorContext);
+    this.emitBikeUiIfNeeded();
+  }
+
+  public exitInteriorToOutdoor(): void {
+    if (this.sceneMode === 'outdoor' || this.sceneFade.phase !== 'idle') return;
+    this.audio.unlock();
+    this.audio.playDoorTransitionSound();
+
+    this.startSceneFade(() => {
+      if (!this.player || !this.companion || !this.interiorScenes || !this.outdoorRoot || !this.worldColliders) {
+        return;
+      }
+      this.player.setSeatedMode(false);
+      this.companion.setSeatedMode(false);
+      this.seatedAtLessonChairs = false;
+      this.nearChairsToSit = false;
+      this.activeInteriorContext = null;
+      this.sceneMode = 'outdoor';
+
+      this.interiorScenes.setMode('outdoor');
+      this.outdoorRoot.visible = true;
+      if (this.atmosphericSky) this.atmosphericSky.mesh.visible = true;
+      if (this.dustMotes) this.dustMotes.points.visible = true;
+
+      this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
+      this.scene.fog = this.isMobileLite
+        ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
+        : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+
+      if (this.savedOutdoorPose) {
+        const s = this.savedOutdoorPose;
+        this.player.x = s.px;
+        this.player.y = s.py;
+        this.player.z = s.pz;
+        this.player.yaw = s.pyaw;
+        this.player.vx = 0;
+        this.player.vz = 0;
+        this.player.syncTransform();
+
+        this.companion.x = s.cx;
+        this.companion.y = s.cy;
+        this.companion.z = s.cz;
+        this.companion.yaw = s.cyaw;
+        this.companion.vx = 0;
+        this.companion.vz = 0;
+        this.companion.syncTransform();
+
+        this.thirdPersonCam.yaw = s.camYaw;
+        this.thirdPersonCam.pitch = s.camPitch;
+        this.thirdPersonCam.snapBehind(
+          s.pyaw,
+          s.px,
+          s.py,
+          s.pz,
+          this.worldColliders,
+          false
+        );
+      }
+
+      this.dayCycle?.update(0, this.player.x, this.player.z, true, false);
+      this.missionLoop.rebuildMapMarkers();
+      this.callbacks.onSceneModeChange?.('outdoor');
+      this.emitBikeUiIfNeeded();
+    });
+  }
+
+  public recordInteriorVisitCompleted(): void {
+    const updated = this.missionLoop.recordReturnVisitCompleted();
+    this.missionLoop.rebuildMapMarkers();
+    this.callbacks.onDailyProgressChange?.(updated);
+  }
+
+  public syncResetWorldState(): void {
+    this.dayCycle?.resetToInitialMorning();
+    this.missionLoop.resetMissionState();
+    this.callbacks.onDailyProgressChange?.(this.missionLoop.getDailyProgress());
+
+    if (this.sceneMode !== 'outdoor' && this.interiorScenes && this.outdoorRoot) {
+      this.player?.setSeatedMode(false);
+      this.companion?.setSeatedMode(false);
+      this.seatedAtLessonChairs = false;
+      this.activeInteriorContext = null;
+      this.sceneMode = 'outdoor';
+      this.interiorScenes.setMode('outdoor');
+      this.outdoorRoot.visible = true;
+      if (this.atmosphericSky) this.atmosphericSky.mesh.visible = true;
+      if (this.dustMotes) this.dustMotes.points.visible = true;
+      this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
+      this.scene.fog = this.isMobileLite
+        ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
+        : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+      this.callbacks.onSceneModeChange?.('outdoor');
+    }
+
+    if (this.player && this.companion && this.worldColliders) {
+      if (this.isRidingBike && this.bicycle) {
+        this.isRidingBike = false;
+        this.bicycle.isRiding = false;
+        this.player.exitBikePose();
+      }
+      this.player.x = this.playerSpawnPos.x;
+      this.player.z = this.playerSpawnPos.z;
+      this.player.yaw = this.playerSpawnPos.yaw;
+      this.player.y = this.worldColliders.groundHeightAt(this.player.x, this.player.z);
+      this.player.vx = 0;
+      this.player.vz = 0;
+      this.player.syncTransform();
+
+      this.companion.x = this.companionSpawnPos.x;
+      this.companion.z = this.companionSpawnPos.z;
+      this.companion.yaw = this.companionSpawnPos.yaw;
+      this.companion.y = this.worldColliders.groundHeightAt(this.companion.x, this.companion.z);
+      this.companion.vx = 0;
+      this.companion.vz = 0;
+      this.companion.syncTransform();
+
+      if (this.bicycle) {
+        const bikeSpawn = this.findClearBikeSpawn(
+          this.player.x,
+          this.player.z,
+          this.player.yaw,
+          this.companion.x,
+          this.companion.z,
+          this.worldColliders
+        );
+        this.bicycle.x = bikeSpawn.x;
+        this.bicycle.z = bikeSpawn.z;
+        this.bicycle.yaw = bikeSpawn.yaw;
+        this.bicycle.speed = 0;
+        this.bicycle.snapToGround(this.worldColliders);
+      }
+
+      this.thirdPersonCam.snapBehind(
+        this.player.yaw,
+        this.player.x,
+        this.player.y,
+        this.player.z,
+        this.worldColliders,
+        false
+      );
+      this.dayCycle?.update(0, this.player.x, this.player.z, true, false);
+    }
+    this.emitBikeUiIfNeeded();
+  }
+
+  public openActiveDoorEncounter(): boolean {
+    if (!this.activeNearDoor || this.titleActive || this.photoModeActive || this.sceneMode !== 'outdoor') {
+      return false;
+    }
+    this.audio.unlock();
+
+    const activeGps = getActiveGpsTarget();
+    if (activeGps && activeGps.houseId === this.activeNearDoor.id) {
+      clearActiveGpsTarget(false);
+      this.callbacks.onDoorEntryTriggered?.(this.activeNearDoor);
+    }
+
+    if (this.activeNearDoor.isChapel) {
+      this.audio.playDoorInteractionSound('chime');
+      this.callbacks.onChapelEncounter?.(this.activeNearDoor);
+      return true;
+    }
+
+    // If this neighborhood house belongs to an active researcher or scheduled visit, enter the living room!
+    if (!this.activeNearDoor.isMissionaryHome) {
+      const adoptedHouse = getHouseById(this.activeNearDoor.id);
+      const activeVisitAppt = getAppointments().find(
+        (a) =>
+          a.residenceId === this.activeNearDoor!.id &&
+          a.status === 'agendado' &&
+          a.appointmentType !== 'baptism'
+      );
+      const linkedContact = adoptedHouse?.residentNpcId
+        ? getRpgState().livroDeArea.find((c) => c.id === adoptedHouse.residentNpcId && !c.baptized)
+        : activeVisitAppt?.npcId
+          ? getRpgState().livroDeArea.find((c) => c.id === activeVisitAppt.npcId && !c.baptized)
+          : null;
+
+      if ((adoptedHouse?.ocupada && adoptedHouse.residentNpcId) || activeVisitAppt || linkedContact) {
+        const personName =
+          linkedContact?.name ||
+          adoptedHouse?.residentName ||
+          activeVisitAppt?.personName ||
+          'Amigo da Igreja';
+        const npcId = linkedContact?.id || adoptedHouse?.residentNpcId || activeVisitAppt?.npcId || null;
+        this.enterHouseInterior({
+          door: this.activeNearDoor,
+          npcId,
+          personName,
+          address: this.activeNearDoor.address,
+        });
+        return true;
+      }
+    }
+
     const isBell =
       this.activeNearDoor.isMissionaryHome ||
       this.activeNearDoor.id.endsWith('0') ||
@@ -1098,6 +1895,7 @@ export class CalledToServeEngine {
       this.activeNearDoor.id.endsWith('6') ||
       this.activeNearDoor.id.endsWith('8');
     this.audio.playDoorInteractionSound(isBell ? 'bell' : 'knock');
+
     const nightFactor = this.dayCycle?.getNightFactor() ?? 0;
     const session = this.missionLoop.openDoorEncounter(this.activeNearDoor, nightFactor);
     this.keys.clear();
@@ -1110,13 +1908,14 @@ export class CalledToServeEngine {
     return true;
   }
 
-  public selectDialogueChoice(choiceId: DialogueChoiceAction): void {
+  public selectDialogueChoice(choiceId: DialogueChoiceAction): DoorEncounterSession | null {
     this.audio.unlock();
     const session = this.missionLoop.applyChoice(choiceId);
     this.audio.playDoorInteractionSound('chime');
     const daily = this.missionLoop.getDailyProgress();
     this.callbacks.onDailyProgressChange?.(daily);
     this.callbacks.onDoorEncounter?.(session, daily);
+    return session;
   }
 
   public scheduleReturnVisit(dayOffset: 0 | 1, period: DayPeriod): void {
@@ -1247,7 +2046,7 @@ export class CalledToServeEngine {
   }
 
   private updateShadowFrustum(targetX: number, targetZ: number, shadowHalf: number): void {
-    if (!this.sunLight) return;
+    if (!this.sunLight || !this.sunLight.castShadow) return;
     if (Math.abs(shadowHalf - this.currentShadowHalf) > 0.5) {
       this.currentShadowHalf = shadowHalf;
       this.sunLight.shadow.camera.left = -shadowHalf;
@@ -1618,6 +2417,7 @@ export class CalledToServeEngine {
     this.activeNearDoor = null;
     this.nearDoorAddress = null;
     this.nearDoorIsHome = false;
+    this.nearDoorIsGpsTarget = false;
     this.activeNearPedestrianId = null;
     this.nearPedestrianName = null;
 
@@ -1634,13 +2434,25 @@ export class CalledToServeEngine {
       this.nearPedestrianName = nearPed.name;
     }
 
+    const activeGps = getActiveGpsTarget();
     let closestDoor: DoorTarget | null = null;
-    let closestDoorDistSq = 2.45 * 2.45;
+    let closestDoorDistSq = 2.55 * 2.55;
     for (let i = 0; i < this.doorTargets.length; i++) {
       const door = this.doorTargets[i];
       const dx = px - door.x;
       const dz = pz - door.z;
-      const dSq = dx * dx + dz * dz;
+      let dSq = dx * dx + dz * dz;
+
+      // Also detect player stepping into the glowing GPS door threshold ring
+      if (activeGps && activeGps.houseId === door.id) {
+        const gdx = px - activeGps.x;
+        const gdz = pz - activeGps.z;
+        const gDistSq = gdx * gdx + gdz * gdz;
+        if (gDistSq <= 1.85 * 1.85) {
+          dSq = Math.min(dSq, gDistSq);
+        }
+      }
+
       if (dSq <= closestDoorDistSq) {
         closestDoorDistSq = dSq;
         closestDoor = door;
@@ -1651,6 +2463,10 @@ export class CalledToServeEngine {
       this.activeNearDoor = closestDoor;
       this.nearDoorAddress = closestDoor.address;
       this.nearDoorIsHome = Boolean(closestDoor.isMissionaryHome);
+      this.nearDoorIsChapel = Boolean(closestDoor.isChapel);
+      this.nearDoorIsGpsTarget = Boolean(activeGps && activeGps.houseId === closestDoor.id);
+    } else {
+      this.nearDoorIsChapel = false;
     }
 
     const bikeDistSq =
@@ -1662,7 +2478,7 @@ export class CalledToServeEngine {
       return 'pedestrian';
     }
     if (closestDoor && closestDoorDistSq <= bikeDistSq) {
-      return 'house';
+      return closestDoor.isChapel ? 'chapel' : 'house';
     }
     if (this.nearBike) {
       return 'bike';
@@ -1680,7 +2496,7 @@ export class CalledToServeEngine {
 
   private emitBikeUiIfNeeded(): void {
     if (!this.callbacks.onBikeUiChange) return;
-    const isTransitioning = this.bikeTransition.phase !== 'idle';
+    const isTransitioning = this.bikeTransition.phase !== 'idle' || this.sceneFade.phase !== 'idle';
     const eyelidAmount = this.bikeTransition.eyelidAmount;
     const cameraMode = this.thirdPersonCam.getPerspective();
     const focusZoom = this.thirdPersonCam.isFocusZoomActive();
@@ -1696,7 +2512,11 @@ export class CalledToServeEngine {
       prev.reticleTarget === this.reticleTarget &&
       prev.nearDoorAddress === this.nearDoorAddress &&
       prev.nearDoorIsHome === this.nearDoorIsHome &&
+      prev.nearDoorIsChapel === this.nearDoorIsChapel &&
+      prev.nearDoorIsGpsTarget === this.nearDoorIsGpsTarget &&
       prev.nearPedestrianName === this.nearPedestrianName &&
+      prev.sceneMode === this.sceneMode &&
+      prev.nearChairsToSit === this.nearChairsToSit &&
       Math.abs(prev.eyelidAmount - eyelidAmount) <= 0.005 &&
       (prev.eyelidAmount === 0 || eyelidAmount !== 0)
     ) {
@@ -1714,7 +2534,11 @@ export class CalledToServeEngine {
       reticleTarget: this.reticleTarget,
       nearDoorAddress: this.nearDoorAddress,
       nearDoorIsHome: this.nearDoorIsHome,
+      nearDoorIsChapel: this.nearDoorIsChapel,
+      nearDoorIsGpsTarget: this.nearDoorIsGpsTarget,
       nearPedestrianName: this.nearPedestrianName,
+      sceneMode: this.sceneMode,
+      nearChairsToSit: this.nearChairsToSit,
     };
     this.lastEmittedBikeUi = next;
     this.callbacks.onBikeUiChange(next);
@@ -1722,7 +2546,14 @@ export class CalledToServeEngine {
 
   private bindEvents(canvas: HTMLCanvasElement): void {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (this.titleActive || this.inputPaused || this.isDialogueActive()) return;
+      const target = e.target;
+      const isTyping =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isTyping || this.titleActive || this.inputPaused || this.isDialogueActive()) return;
       this.audio.unlock();
       if (this.photoModeActive) {
         if (
@@ -1745,6 +2576,8 @@ export class CalledToServeEngine {
         this.triggerContextInteraction();
       } else if (e.code === 'KeyV' && !e.repeat) {
         this.cycleCameraPerspective();
+      } else if (e.code === 'KeyQ' && !e.repeat) {
+        this.triggerMentalPrayer();
       }
       this.keys.add(e.code);
     };
@@ -2059,9 +2892,9 @@ export class CalledToServeEngine {
     }
   }
 
-  private updatePlayer(dt: number): boolean {
+  private updatePlayer(dt: number, activeWorld: WorldColliders = this.worldColliders!): boolean {
     const player = this.player!;
-    const world = this.worldColliders!;
+    const world = activeWorld;
 
     let kbForward = 0;
     let kbStrafe = 0;
@@ -2367,6 +3200,7 @@ export class CalledToServeEngine {
         );
         this.player.syncTransform();
         this.companion.syncTransform();
+        this.updateMentalPrayer(dt, false);
 
         this.thirdPersonCam.updateTitleOrbit(
           this.camera,
@@ -2528,9 +3362,104 @@ export class CalledToServeEngine {
           this.photoHudThrottle = 0;
           this.emitPhotoUi(telemetry, true);
         }
+      } else if (this.sceneMode !== 'outdoor' && this.interiorScenes) {
+        this.updateSceneFade(dt);
+        const indoorWorld =
+          this.sceneMode === 'house_interior'
+            ? this.interiorScenes.houseColliders
+            : this.interiorScenes.baptismColliders;
+        const freezeControls = this.inputPaused || this.sceneFade.phase !== 'idle' || this.seatedAtLessonChairs || this.sceneMode === 'baptism_room';
+
+        this.player.setFirstPersonMode(false);
+        this.reticleTarget = null;
+        this.nearBike = false;
+        this.activeNearDoor = null;
+        this.nearDoorAddress = null;
+        this.nearDoorIsHome = false;
+        this.nearDoorIsChapel = false;
+        this.nearDoorIsGpsTarget = false;
+        this.activeNearPedestrianId = null;
+        this.nearPedestrianName = null;
+
+        this.interiorScenes.update(dt, this.elapsedTime, this.sceneMode);
+
+        if (this.sceneMode === 'house_interior') {
+          if (this.seatedAtLessonChairs) {
+            this.playerLookTarget.copy(this.interiorScenes.researcherLookTarget);
+            this.companionLookTarget.copy(this.interiorScenes.researcherLookTarget);
+            this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.playerLookTarget, indoorWorld);
+            this.companion.updateAnimation(dt, 0, false, this.elapsedTime, this.companionLookTarget, indoorWorld);
+            this.thirdPersonCam.update(this.camera, this.player, indoorWorld, false, dt, false, 0);
+          } else {
+            if (!freezeControls) {
+              this.updatePlayer(dt, indoorWorld);
+            } else {
+              this.player.vx = 0;
+              this.player.vz = 0;
+              this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.interiorScenes.researcherLookTarget, indoorWorld);
+              this.player.syncTransform();
+            }
+
+            this.companionLookTarget.copy(this.interiorScenes.researcherLookTarget);
+            this.companionAI.update(
+              this.companion,
+              this.player,
+              indoorWorld,
+              dt,
+              this.elapsedTime,
+              this.companionLookTarget,
+              null
+            );
+            resolveActorSeparation(this.player, this.companion);
+            this.player.syncTransform();
+            this.companion.syncTransform();
+
+            this.nearChairsToSit = this.interiorScenes.isNearChairs(this.player.x, this.player.z);
+            this.nearInteractable = this.nearChairsToSit ? 'chair' : null;
+
+            // Auto-sit smoothly when walking directly up to the glowing chairs
+            if (this.nearChairsToSit && !freezeControls) {
+              this.seatEldersAndStartLesson();
+            }
+
+            this.thirdPersonCam.update(this.camera, this.player, indoorWorld, false, dt, false, 0);
+          }
+        } else {
+          // baptism_room
+          const fontTarget = this.playerLookTarget.set(0.32, 1.32, -1.25);
+          this.player.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld);
+          this.companion.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld);
+          this.nearChairsToSit = false;
+          this.nearInteractable = null;
+          this.thirdPersonCam.update(this.camera, this.player, indoorWorld, false, dt, false, 0);
+        }
+
+        this.updateMentalPrayer(dt, false);
+        this.emitBikeUiIfNeeded();
+        const clockSnap = this.dayCycle?.update(dt, this.player.x, this.player.z, this.inputPaused, true);
+        this.renderSceneFrame();
+
+        this.hudThrottle += dt;
+        if (this.hudThrottle >= 0.05) {
+          this.hudThrottle = 0;
+          this.callbacks.onFrameHud({
+            playerX: this.player.x,
+            playerZ: this.player.z,
+            playerYaw: this.player.yaw,
+            companionX: this.companion.x,
+            companionZ: this.companion.z,
+            companionYaw: this.companion.yaw,
+            cameraYaw: this.thirdPersonCam.getEffectiveYaw(),
+            speed: this.player.speed,
+            isRunning: false,
+            dayClock: clockSnap,
+            missionMarkers: this.missionLoop.getMapMarkers(),
+          });
+        }
       } else {
+        this.updateSceneFade(dt);
         this.updateBikeTransition(dt);
-        const isTransitioning = this.bikeTransition.phase !== 'idle';
+        const isTransitioning = this.bikeTransition.phase !== 'idle' || this.sceneFade.phase !== 'idle';
         const activePedPose = this.pedestrianSystem?.getActivePedestrianPose() ?? null;
         const freezeControls = isTransitioning || this.inputPaused || activePedPose !== null;
 
@@ -2727,6 +3656,56 @@ export class CalledToServeEngine {
         }
         this.nearInteractable = this.computeNearInteractable();
         this.emitBikeUiIfNeeded();
+        this.updateMentalPrayer(dt, !this.inputPaused && !this.isDialogueActive());
+
+        // Auto-activate GPS when near a scheduled pending appointment & update 3D dotted trail
+        if (!getActiveGpsTarget()) {
+          const pending = getPendingAppointments(getGameCalendarState());
+          for (let p = 0; p < pending.length; p++) {
+            const appt = pending[p];
+            if (!appt.residenceId || isAutoGpsDismissed(appt.id)) continue;
+            if (appt.appointmentType === 'baptism' && this.chapelDoorTarget) {
+              setActiveGpsTarget({
+                appointmentId: appt.id,
+                houseId: this.chapelDoorTarget.id,
+                personName: `Batismo de ${appt.personName}`,
+                endereco: this.chapelDoorTarget.address,
+                x: this.chapelDoorTarget.x,
+                y: this.chapelDoorTarget.y,
+                z: this.chapelDoorTarget.z,
+                doorX: this.chapelDoorTarget.x,
+                doorY: this.chapelDoorTarget.y,
+                doorZ: this.chapelDoorTarget.z,
+                isAuto: true,
+              });
+              break;
+            }
+            const house = getHouseById(appt.residenceId);
+            if (house) {
+              setActiveGpsTarget({
+                appointmentId: appt.id,
+                houseId: house.id,
+                personName: appt.personName,
+                endereco: house.endereco,
+                x: house.x,
+                y: house.y,
+                z: house.z,
+                doorX: house.doorX,
+                doorY: house.doorY,
+                doorZ: house.doorZ,
+                isAuto: true,
+              });
+              break;
+            }
+          }
+        }
+        this.gpsGuide?.update(
+          dt,
+          this.player.x,
+          this.player.z,
+          this.worldColliders,
+          getActiveGpsTarget()
+        );
 
         // Update Camera: GTA cinematic dialogue framing when conversing, else normal spring-damper camera
         if (activePedPose) {
@@ -2880,15 +3859,25 @@ export class CalledToServeEngine {
     }
     this.atmosphericSky = null;
     this.vistaRing = null;
+    this.ambientLight = null;
+    this.hemiLight = null;
+    this.skyFillLight = null;
     this.vegetation = null;
     this.urbanEnhancements = null;
     this.dayCycle = null;
     this.trafficSystem = null;
     this.residentsSystem = null;
     this.pedestrianSystem = null;
+    this.gpsGuide = null;
     this.worldColliders = null;
     this.doorTargets = [];
+    this.chapelDoorTarget = null;
+    this.interiorScenes = null;
+    this.outdoorRoot = null;
+    this.activeInteriorContext = null;
     this.activeNearDoor = null;
+    this.nearDoorIsGpsTarget = false;
+    this.nearDoorIsChapel = false;
     this.activeNearPedestrianId = null;
     this.nearPedestrianName = null;
     if (this.renderer) {

@@ -14,6 +14,7 @@ import {
 export type StoredAppointmentStatus = 'agendado' | 'concluido' | 'nao_realizado';
 export type AppointmentStatus = StoredAppointmentStatus | 'pendente';
 export type AppointmentSource = 'npc_dialogue' | 'rotina_fixa';
+export type AppointmentType = 'visit' | 'baptism';
 
 export interface ResidenceLocation {
   x: number;
@@ -37,6 +38,7 @@ export interface Appointment {
   notes: string;
   status: StoredAppointmentStatus;
   source: AppointmentSource;
+  appointmentType?: AppointmentType;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,6 +58,7 @@ export interface RegisterAppointmentInput {
   lessonOrCommitment?: string;
   notes?: string;
   source?: AppointmentSource;
+  appointmentType?: AppointmentType;
 }
 
 export interface RegistrarCompromissoInput {
@@ -68,6 +71,7 @@ export interface RegistrarCompromissoInput {
   residenceId?: string | null;
   location?: ResidenceLocation | null;
   source?: AppointmentSource;
+  appointmentType?: AppointmentType;
 }
 
 export interface WeeklyDerivedSummary {
@@ -111,7 +115,7 @@ const FIXED_WEEKLY_ROUTINE_SPECS: ReadonlyArray<{
     period: 'manha',
     title: 'Planejamento de Área',
     place: 'Casa da Dupla',
-    commitment: 'Revisão do Livro de Área e preparação das visitas de retorno',
+    commitment: 'Revisão dos pesquisadores no celular e preparação das visitas de retorno',
   },
   {
     weekday: 'sexta',
@@ -219,6 +223,7 @@ function normalizeStoredAppointment(raw: unknown): Appointment | null {
     notes: notesText || lessonText,
     status: validStatus,
     source: 'npc_dialogue',
+    appointmentType: obj.appointmentType === 'baptism' ? 'baptism' : 'visit',
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
   };
@@ -451,6 +456,7 @@ export function registerAppointment(input: RegisterAppointmentInput): Appointmen
     notes: notesText,
     status: 'agendado',
     source: input.source === 'rotina_fixa' ? 'rotina_fixa' : 'npc_dialogue',
+    appointmentType: input.appointmentType === 'baptism' ? 'baptism' : 'visit',
     createdAt: now,
     updatedAt: now,
   };
@@ -480,9 +486,12 @@ export function registrarCompromissoNaAgenda(input: RegistrarCompromissoInput): 
   const casaOuLocal = input.casaOuLocal.trim() || 'Vila Mariana';
   const licaoOuCompromisso = input.licaoOuCompromisso.trim() || 'Lição 1';
   const npcId = input.npcId?.trim() || null;
+  const desiredType: AppointmentType = input.appointmentType === 'baptism' ? 'baptism' : 'visit';
 
   const existingIdx = appointmentsCache.findIndex((a) => {
     if (a.status !== 'agendado') return false;
+    const apptType: AppointmentType = a.appointmentType === 'baptism' ? 'baptism' : 'visit';
+    if (apptType !== desiredType) return false;
     if (npcId && a.npcId === npcId) return true;
     return (
       a.personName.toLowerCase() === nomeAmigo.toLowerCase() &&
@@ -507,6 +516,7 @@ export function registrarCompromissoNaAgenda(input: RegistrarCompromissoInput): 
         input.location !== undefined ? sanitizeLocation(input.location) : existing.location,
       lessonOrCommitment: licaoOuCompromisso,
       notes: licaoOuCompromisso,
+      appointmentType: desiredType,
       updatedAt: new Date().toISOString(),
     };
     appointmentsCache = [
@@ -529,6 +539,7 @@ export function registrarCompromissoNaAgenda(input: RegistrarCompromissoInput): 
     lessonOrCommitment: licaoOuCompromisso,
     notes: licaoOuCompromisso,
     source: input.source === 'rotina_fixa' ? 'rotina_fixa' : 'npc_dialogue',
+    appointmentType: desiredType,
   });
 }
 
@@ -557,6 +568,52 @@ export function markAppointmentCompleted(id: string): Appointment | null {
   return setAppointmentStatus(id, 'concluido');
 }
 
+export function formatAppointmentTimeLabel(period: DayPeriod): string {
+  return period === 'manha' ? '09:30 · Manhã' : '15:00 · Tarde';
+}
+
+export function rescheduleAppointment(
+  id: string,
+  dateISO: string,
+  period: DayPeriod
+): Appointment | null {
+  if (!isValidISODate(dateISO)) return null;
+  if (period !== 'manha' && period !== 'tarde') return null;
+  const idx = appointmentsCache.findIndex((a) => a.id === id);
+  if (idx < 0) return null;
+
+  const current = appointmentsCache[idx];
+  const dayInfo = getDayInfoFromISO(dateISO);
+  const updated: Appointment = {
+    ...current,
+    dateISO,
+    weekday: dayInfo.weekdayKey,
+    weekdayLabel: dayInfo.weekdayName,
+    period,
+    status: 'agendado',
+    updatedAt: new Date().toISOString(),
+  };
+  appointmentsCache = [
+    ...appointmentsCache.slice(0, idx),
+    updated,
+    ...appointmentsCache.slice(idx + 1),
+  ];
+  persistAndNotifyPlanner();
+  return { ...updated };
+}
+
+export function cancelAppointment(id: string): Appointment | null {
+  const idx = appointmentsCache.findIndex((a) => a.id === id);
+  if (idx < 0) return null;
+  const removed = appointmentsCache[idx];
+  appointmentsCache = [
+    ...appointmentsCache.slice(0, idx),
+    ...appointmentsCache.slice(idx + 1),
+  ];
+  persistAndNotifyPlanner();
+  return { ...removed };
+}
+
 export function getAppointmentResidenceLocation(id: string): ResidenceLocation | null {
   const appt = appointmentsCache.find((a) => a.id === id);
   return appt?.location ? { ...appt.location } : null;
@@ -568,3 +625,139 @@ export function subscribePlanner(
   plannerListeners.add(listener);
   return () => plannerListeners.delete(listener);
 }
+
+export function findNextSaturdayISO(fromDateISO: string, allowSameDay = false): string {
+  for (let offset = allowSameDay ? 0 : 1; offset <= 7; offset++) {
+    const candidate = addDaysISO(fromDateISO, offset);
+    if (getDayInfoFromISO(candidate).weekdayKey === 'sabado') {
+      return candidate;
+    }
+  }
+  return addDaysISO(fromDateISO, 5);
+}
+
+export function scheduleAutoReturnVisit(params: {
+  personName: string;
+  npcId?: string | null;
+  residenceId?: string | null;
+  residenceRef: string;
+  location?: ResidenceLocation | null;
+  daysAhead?: 2 | 3;
+  period?: DayPeriod;
+  lessonLabel?: string;
+}): Appointment {
+  const cal = getGameCalendarState();
+  const offset = params.daysAhead === 3 ? 3 : 2;
+  const targetDateISO = addDaysISO(cal.currentDateISO, offset);
+  const targetPeriod: DayPeriod = params.period ?? cal.currentPeriod;
+
+  // Mark any pending visit for this person/house completed before creating the next return visit
+  const nextList = appointmentsCache.map((a) => {
+    if (
+      a.status === 'agendado' &&
+      a.appointmentType !== 'baptism' &&
+      ((params.npcId && a.npcId === params.npcId) ||
+        (params.residenceId && a.residenceId === params.residenceId))
+    ) {
+      return { ...a, status: 'concluido' as StoredAppointmentStatus, updatedAt: new Date().toISOString() };
+    }
+    return a;
+  });
+  appointmentsCache = nextList;
+
+  return registrarCompromissoNaAgenda({
+    nomeAmigo: params.personName,
+    casaOuLocal: params.residenceRef,
+    licaoOuCompromisso: params.lessonLabel || 'Visita de Retorno · Próxima Lição',
+    dateISO: targetDateISO,
+    period: targetPeriod,
+    npcId: params.npcId ?? null,
+    residenceId: params.residenceId ?? null,
+    location: params.location ?? null,
+    source: 'npc_dialogue',
+    appointmentType: 'visit',
+  });
+}
+
+export function scheduleBaptismAppointment(params: {
+  personName: string;
+  npcId?: string | null;
+  residenceId?: string | null;
+  chapelLocation?: ResidenceLocation | null;
+}): Appointment {
+  const cal = getGameCalendarState();
+  const saturdayISO = findNextSaturdayISO(cal.currentDateISO, false);
+  return registrarCompromissoNaAgenda({
+    nomeAmigo: params.personName,
+    casaOuLocal: 'Capela da Vila Mariana · Pia Batismal',
+    licaoOuCompromisso: `Batismo de ${params.personName}`,
+    dateISO: saturdayISO,
+    period: 'tarde',
+    npcId: params.npcId ?? null,
+    residenceId: 'chapel_vila_mariana',
+    location: params.chapelLocation ?? null,
+    source: 'npc_dialogue',
+    appointmentType: 'baptism',
+  });
+}
+
+export function postponeBaptismAppointment(
+  baptismApptId: string,
+  daysOffset = 3
+): Appointment | null {
+  const idx = appointmentsCache.findIndex((a) => a.id === baptismApptId);
+  if (idx < 0) return null;
+  const current = appointmentsCache[idx];
+  const cal = getGameCalendarState();
+  const baseISO = current.dateISO >= cal.currentDateISO ? current.dateISO : cal.currentDateISO;
+  const newDateISO = addDaysISO(baseISO, Math.max(1, daysOffset));
+  return rescheduleAppointment(baptismApptId, newDateISO, 'tarde');
+}
+
+export function getDueBaptismAppointments(
+  calendar: GameCalendarState = getGameCalendarState()
+): ResolvedAppointment[] {
+  return getResolvedAppointments(calendar).filter(
+    (a) =>
+      a.appointmentType === 'baptism' &&
+      a.status === 'agendado' &&
+      a.dateISO <= calendar.currentDateISO
+  );
+}
+
+export function completeBaptismAppointmentsForNpc(
+  npcId?: string | null,
+  personName?: string
+): void {
+  const now = new Date().toISOString();
+  let changed = false;
+  appointmentsCache = appointmentsCache.map((a) => {
+    if (a.status !== 'agendado') return a;
+    const matchesNpc = Boolean(npcId && a.npcId === npcId);
+    const matchesName = Boolean(
+      personName && a.personName.toLowerCase() === personName.toLowerCase()
+    );
+    if (matchesNpc || matchesName) {
+      changed = true;
+      return { ...a, status: 'concluido', updatedAt: now };
+    }
+    return a;
+  });
+  if (changed) {
+    persistAndNotifyPlanner();
+  }
+}
+
+export function resetPlannerStorage(): void {
+  appointmentsCache = [];
+  const storage = getSafeStorage();
+  if (storage) {
+    try {
+      storage.removeItem(PLANNER_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+  persistAndNotifyPlanner();
+}
+

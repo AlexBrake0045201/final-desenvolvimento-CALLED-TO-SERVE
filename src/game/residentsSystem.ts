@@ -32,15 +32,18 @@ export class ResidentsSystem {
   public readonly group = new THREE.Group();
   private readonly agents: ResidentAgent[] = [];
   private readonly colliders: WorldColliders;
+  private readonly mobileLite: boolean;
 
   constructor(
     colliders: WorldColliders,
     doors: readonly DoorTarget[],
     tracker: ResourceTracker,
-    castShadows: boolean
+    castShadows: boolean,
+    mobileLite = false
   ) {
     this.group.name = 'living-neighborhood-residents';
     this.colliders = colliders;
+    this.mobileLite = mobileLite;
 
     const headGeo = tracker.getOrCreateGeometry('res:head', () => new THREE.SphereGeometry(0.115, 10, 8));
     const hairGeo = tracker.getOrCreateGeometry('res:hair', () => new THREE.SphereGeometry(0.122, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.58));
@@ -66,17 +69,30 @@ export class ResidentsSystem {
       hx: number,
       hz: number
     ) => {
-      const skinMat = tracker.getOrCreateMaterial(`res:skin:${idx % SKIN_TONES.length}`, () =>
-        new THREE.MeshStandardMaterial({ color: SKIN_TONES[idx % SKIN_TONES.length], roughness: 0.72 })
+      const skinHex = SKIN_TONES[idx % SKIN_TONES.length];
+      const shirtHex = SHIRT_COLORS[idx % SHIRT_COLORS.length];
+      const pantsHex = PANTS_COLORS[idx % PANTS_COLORS.length];
+      const hairHex = HAIR_COLORS[idx % HAIR_COLORS.length];
+      const prefix = mobileLite ? 'res:lite' : 'res';
+      const skinMat = tracker.getOrCreateMaterial(`${prefix}:skin:${idx % SKIN_TONES.length}`, () =>
+        mobileLite
+          ? new THREE.MeshLambertMaterial({ color: skinHex })
+          : new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.72 })
       );
-      const shirtMat = tracker.getOrCreateMaterial(`res:shirt:${idx % SHIRT_COLORS.length}`, () =>
-        new THREE.MeshStandardMaterial({ color: SHIRT_COLORS[idx % SHIRT_COLORS.length], roughness: 0.85 })
+      const shirtMat = tracker.getOrCreateMaterial(`${prefix}:shirt:${idx % SHIRT_COLORS.length}`, () =>
+        mobileLite
+          ? new THREE.MeshLambertMaterial({ color: shirtHex })
+          : new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.85 })
       );
-      const pantsMat = tracker.getOrCreateMaterial(`res:pants:${idx % PANTS_COLORS.length}`, () =>
-        new THREE.MeshStandardMaterial({ color: PANTS_COLORS[idx % PANTS_COLORS.length], roughness: 0.88 })
+      const pantsMat = tracker.getOrCreateMaterial(`${prefix}:pants:${idx % PANTS_COLORS.length}`, () =>
+        mobileLite
+          ? new THREE.MeshLambertMaterial({ color: pantsHex })
+          : new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.88 })
       );
-      const hairMat = tracker.getOrCreateMaterial(`res:hair:${idx % HAIR_COLORS.length}`, () =>
-        new THREE.MeshStandardMaterial({ color: HAIR_COLORS[idx % HAIR_COLORS.length], roughness: 0.82 })
+      const hairMat = tracker.getOrCreateMaterial(`${prefix}:hair:${idx % HAIR_COLORS.length}`, () =>
+        mobileLite
+          ? new THREE.MeshLambertMaterial({ color: hairHex })
+          : new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.82 })
       );
 
       const root = new THREE.Group();
@@ -139,9 +155,10 @@ export class ResidentsSystem {
     // Sidewalk pedestrians are managed exclusively by PedestrianSpawnerSystem via waypoints.
     let count = 0;
 
-    // 2. Assign 4 front-yard gardeners near real detached neighborhood doors
+    // 2. Assign front-yard gardeners near real detached neighborhood doors (capped to 2 on Mobile Lite)
+    const maxGardeners = mobileLite ? 2 : 4;
     let gardeners = 0;
-    for (let i = 0; i < doors.length && gardeners < 4; i += Math.max(1, Math.floor(doors.length / 5))) {
+    for (let i = 0; i < doors.length && gardeners < maxGardeners; i += Math.max(1, Math.floor(doors.length / 5))) {
       const d = doors[i];
       if (d.isMissionaryHome) continue;
       const yaw = d.facingYaw ?? 0;
@@ -153,14 +170,15 @@ export class ResidentsSystem {
       }
     }
 
-    // 3. Assign 4 plaza visitors chatting & walking calmly around Plot_3 central plaza
+    // 3. Assign plaza visitors chatting & walking calmly around Plot_3 central plaza (capped to 2 on Mobile Lite)
     const plazaSpots: Array<[number, number, number, number]> = [
       [18.5, -24.5, 29.0, -24.5],
       [28.5, -18.5, 19.5, -18.5],
       [21.0, -29.2, 22.0, -29.2],
       [22.4, -29.2, 21.2, -29.2],
     ];
-    for (let i = 0; i < plazaSpots.length; i++) {
+    const maxPlaza = mobileLite ? 2 : plazaSpots.length;
+    for (let i = 0; i < maxPlaza; i++) {
       const [ax, az, bx, bz] = plazaSpots[i];
       if (!isPointBlocked(ax, az, 0.42, colliders)) {
         spawnAgent(count++, i >= 2 ? 'garden' : 'plaza', ax, az, bx, bz, 8, -32);
@@ -189,6 +207,15 @@ export class ResidentsSystem {
       if (indoorsCutoff) {
         ag.root.visible = false;
         continue;
+      }
+
+      if (this.mobileLite) {
+        const pDx = ag.x - playerX;
+        const pDz = ag.z - playerZ;
+        if (pDx * pDx + pDz * pDz > 56 * 56) {
+          ag.root.visible = false;
+          continue;
+        }
       }
 
       const target = headHome ? ag.homePos : ag.goingToB ? ag.waypointB : ag.waypointA;

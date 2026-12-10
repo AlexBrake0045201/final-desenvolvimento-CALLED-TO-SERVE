@@ -1,152 +1,67 @@
-import { DayPeriod } from './calendar';
+import { DayPeriod, resetGameCalendar } from './calendar';
+import { resetDayClockStorage } from './dayCycle';
+import { resetHousePoolState } from './housePool';
+import { NPCProfile } from './npcProfile';
 import {
   Appointment,
+  completeBaptismAppointmentsForNpc,
   registrarCompromissoNaAgenda,
   ResidenceLocation,
+  resetPlannerStorage,
 } from './planner';
-
-export type MissionaryAttributeKey =
-  | 'fe'
-  | 'esperanca'
-  | 'caridade'
-  | 'conhecimento'
-  | 'paciencia'
-  | 'humildade'
-  | 'diligencia'
-  | 'obediencia';
-
-export type MissionaryAttributes = Record<MissionaryAttributeKey, number>;
-
-export interface MissionaryProfile {
-  id: 'elder1' | 'elder2';
-  title: string;
-  roleLabel: string;
-  name: string;
-  attributes: MissionaryAttributes;
-}
 
 export interface AreaBookContact {
   id: string;
   name: string;
   address: string;
+  casaId?: string | null;
   statusLabel: string;
   notes: string;
   bond: number;
   savedAtISO: string;
   necessidadeDescoberta?: 'Família' | 'Propósito' | 'Paz' | null;
+  npcProfile?: NPCProfile;
+  visitCount?: number;
+  baptismDateISO?: string | null;
+  baptismScheduled?: boolean;
+  baptized?: boolean;
+  baptizedAtISO?: string | null;
+}
+
+export interface BatizadoRecord {
+  id: string;
+  name: string;
+  address: string;
+  baptizedAtISO: string;
+  finalTestemunho: number;
+  notes: string;
 }
 
 export interface MissionaryRpgState {
-  elder1: MissionaryProfile;
-  elder2: MissionaryProfile;
-  espirito: number; // 0..100
+  spiritLevel: number; // 0..100, starts at 65
+  missionPoints: number;
   livroDeArea: AreaBookContact[];
+  batizados: BatizadoRecord[];
 }
 
-export interface AttributeDescriptor {
-  key: MissionaryAttributeKey;
-  label: string;
-  description: string;
-}
+export const INITIAL_SPIRIT_LEVEL = 65;
+export const APPROACH_SPIRIT_COST = 10;
+export const LESSON_SPIRIT_COST = 8;
 
-export const ATTRIBUTE_DESCRIPTORS: ReadonlyArray<AttributeDescriptor> = [
-  {
-    key: 'fe',
-    label: 'Fé',
-    description: 'Confiança firme em Jesus Cristo para agir com coragem.',
-  },
-  {
-    key: 'esperanca',
-    label: 'Esperança',
-    description: 'Otimismo sereno e expectativa nas promessas do Senhor.',
-  },
-  {
-    key: 'caridade',
-    label: 'Caridade',
-    description: 'Amor puro de Cristo demonstrado ao servir os moradores.',
-  },
-  {
-    key: 'conhecimento',
-    label: 'Conhecimento',
-    description: 'Domínio das escrituras e das lições de Pregar Meu Evangelho.',
-  },
-  {
-    key: 'paciencia',
-    label: 'Paciência',
-    description: 'Calma para ouvir dúvidas sinceras e respeitar o tempo de cada pessoa.',
-  },
-  {
-    key: 'humildade',
-    label: 'Humildade',
-    description: 'Mansidão para aprender, pedir auxílio e reconhecer a mão de Deus.',
-  },
-  {
-    key: 'diligencia',
-    label: 'Diligência',
-    description: 'Constância, esforço diário e zelo pelo trabalho na área.',
-  },
-  {
-    key: 'obediencia',
-    label: 'Obediência',
-    description: 'Fidelidade exata e voluntária aos padrões e horários missionários.',
-  },
-];
-
-const RPG_STORAGE_KEY = 'cts_pregar_meu_evangelho_rpg_v1';
-
-function clampAttribute(value: number): number {
-  if (!Number.isFinite(value)) return 2;
-  return Math.max(1, Math.min(10, Math.round(value)));
-}
+const RPG_STORAGE_KEY = 'cts_pregar_meu_evangelho_rpg_v2';
 
 function clampSpirit(value: number): number {
-  if (!Number.isFinite(value)) return 70;
-  return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function createInitialAttributes(): MissionaryAttributes {
-  return {
-    fe: 2,
-    esperanca: 2,
-    caridade: 2,
-    conhecimento: 2,
-    paciencia: 2,
-    humildade: 2,
-    diligencia: 2,
-    obediencia: 2,
-  };
+  if (!Number.isFinite(value)) return INITIAL_SPIRIT_LEVEL;
+  return Math.max(0, Math.min(100, value));
 }
 
 export function createInitialRpgState(): MissionaryRpgState {
   return {
-    elder1: {
-      id: 'elder1',
-      title: 'Élder 1',
-      roleLabel: 'Jogador',
-      name: 'Élder Oliveira',
-      attributes: createInitialAttributes(),
-    },
-    elder2: {
-      id: 'elder2',
-      title: 'Élder 2',
-      roleLabel: 'Companheiro',
-      name: 'Élder Santos',
-      attributes: createInitialAttributes(),
-    },
-    espirito: 70,
+    spiritLevel: INITIAL_SPIRIT_LEVEL,
+    missionPoints: 0,
     livroDeArea: [],
+    batizados: [],
   };
-}
-
-function normalizeAttributes(raw: Partial<MissionaryAttributes> | undefined): MissionaryAttributes {
-  const base = createInitialAttributes();
-  if (!raw || typeof raw !== 'object') return base;
-  for (const { key } of ATTRIBUTE_DESCRIPTORS) {
-    if (typeof raw[key] === 'number') {
-      base[key] = clampAttribute(raw[key]!);
-    }
-  }
-  return base;
 }
 
 function getSafeStorage(): Storage | null {
@@ -175,27 +90,24 @@ function loadInitialState(): MissionaryRpgState {
             Boolean(c && typeof c.id === 'string' && typeof c.name === 'string')
         )
       : [];
+    const batizados = Array.isArray(parsed.batizados)
+      ? parsed.batizados.filter(
+          (b): b is BatizadoRecord =>
+            Boolean(b && typeof b.id === 'string' && typeof b.name === 'string')
+        )
+      : [];
 
     return {
-      elder1: {
-        ...fallback.elder1,
-        name:
-          typeof parsed.elder1?.name === 'string' && parsed.elder1.name.trim()
-            ? parsed.elder1.name
-            : fallback.elder1.name,
-        attributes: normalizeAttributes(parsed.elder1?.attributes),
-      },
-      elder2: {
-        ...fallback.elder2,
-        name:
-          typeof parsed.elder2?.name === 'string' && parsed.elder2.name.trim()
-            ? parsed.elder2.name
-            : fallback.elder2.name,
-        attributes: normalizeAttributes(parsed.elder2?.attributes),
-      },
-      espirito:
-        typeof parsed.espirito === 'number' ? clampSpirit(parsed.espirito) : fallback.espirito,
+      spiritLevel:
+        typeof parsed.spiritLevel === 'number'
+          ? clampSpirit(parsed.spiritLevel)
+          : fallback.spiritLevel,
+      missionPoints:
+        typeof parsed.missionPoints === 'number' && Number.isFinite(parsed.missionPoints)
+          ? Math.max(0, Math.round(parsed.missionPoints))
+          : 0,
       livroDeArea: contacts,
+      batizados,
     };
   } catch {
     return fallback;
@@ -207,16 +119,13 @@ const listeners = new Set<(nextState: MissionaryRpgState) => void>();
 
 function cloneState(source: MissionaryRpgState): MissionaryRpgState {
   return {
-    elder1: {
-      ...source.elder1,
-      attributes: { ...source.elder1.attributes },
-    },
-    elder2: {
-      ...source.elder2,
-      attributes: { ...source.elder2.attributes },
-    },
-    espirito: source.espirito,
-    livroDeArea: source.livroDeArea.map((c) => ({ ...c })),
+    spiritLevel: source.spiritLevel,
+    missionPoints: source.missionPoints,
+    livroDeArea: source.livroDeArea.map((c) => ({
+      ...c,
+      npcProfile: c.npcProfile ? { ...c.npcProfile } : undefined,
+    })),
+    batizados: source.batizados.map((b) => ({ ...b })),
   };
 }
 
@@ -244,49 +153,127 @@ export function subscribeRpgState(listener: (nextState: MissionaryRpgState) => v
   };
 }
 
-export function adjustSpiritLevel(delta: number): void {
-  const next = clampSpirit(state.espirito + delta);
-  if (next === state.espirito) return;
-  state = {
-    ...state,
-    espirito: next,
-  };
-  persistAndEmit();
+export function getSpiritLevel(): number {
+  return state.spiritLevel;
 }
 
-export function adjustMissionaryAttribute(
-  elderId: 'elder1' | 'elder2',
-  attribute: MissionaryAttributeKey,
-  delta: number
-): void {
-  const currentProfile = state[elderId];
-  const nextVal = clampAttribute(currentProfile.attributes[attribute] + delta);
-  if (nextVal === currentProfile.attributes[attribute]) return;
+export function adjustSpiritLevel(delta: number): number {
+  const next = clampSpirit(state.spiritLevel + delta);
+  if (next === state.spiritLevel) return state.spiritLevel;
   state = {
     ...state,
-    [elderId]: {
-      ...currentProfile,
-      attributes: {
-        ...currentProfile.attributes,
-        [attribute]: nextVal,
-      },
-    },
+    spiritLevel: next,
   };
   persistAndEmit();
+  return next;
+}
+
+export function consumeSpiritForApproach(): number {
+  const next = Math.max(0, state.spiritLevel - APPROACH_SPIRIT_COST);
+  if (next === state.spiritLevel) return state.spiritLevel;
+  state = {
+    ...state,
+    spiritLevel: next,
+  };
+  persistAndEmit();
+  return next;
+}
+
+export function consumeSpiritForLesson(): number {
+  const next = Math.max(0, state.spiritLevel - LESSON_SPIRIT_COST);
+  if (next === state.spiritLevel) return state.spiritLevel;
+  state = {
+    ...state,
+    spiritLevel: next,
+  };
+  persistAndEmit();
+  return next;
+}
+
+export function addMissionPoints(delta: number): number {
+  const next = Math.max(0, Math.round(state.missionPoints + delta));
+  state = {
+    ...state,
+    missionPoints: next,
+  };
+  persistAndEmit();
+  return next;
 }
 
 export function upsertAreaBookContact(contact: AreaBookContact): void {
   const idx = state.livroDeArea.findIndex((item) => item.id === contact.id);
   const nextContacts = [...state.livroDeArea];
+  const copy: AreaBookContact = {
+    ...contact,
+    npcProfile: contact.npcProfile ? { ...contact.npcProfile } : undefined,
+  };
   if (idx >= 0) {
-    nextContacts[idx] = { ...contact };
+    nextContacts[idx] = copy;
   } else {
-    nextContacts.unshift({ ...contact });
+    nextContacts.unshift(copy);
   }
   state = {
     ...state,
     livroDeArea: nextContacts,
   };
+  persistAndEmit();
+}
+
+export function recordBaptismSuccess(params: {
+  npcId?: string | null;
+  personName: string;
+  address: string;
+  finalTestemunho: number;
+  dateISO: string;
+}): void {
+  const existingIdx = state.livroDeArea.findIndex(
+    (c) =>
+      (params.npcId && c.id === params.npcId) ||
+      c.name.toLowerCase() === params.personName.toLowerCase()
+  );
+
+  const nextContacts = [...state.livroDeArea];
+  let contactId = params.npcId || `bat_${Date.now().toString(36)}`;
+  if (existingIdx >= 0) {
+    const existing = nextContacts[existingIdx];
+    contactId = existing.id;
+    nextContacts[existingIdx] = {
+      ...existing,
+      baptized: true,
+      baptizedAtISO: params.dateISO,
+      baptismScheduled: false,
+      statusLabel: 'Batizado(a)!',
+      casaId: null,
+      npcProfile: existing.npcProfile
+        ? { ...existing.npcProfile, testemunhoCristo: Math.max(80, params.finalTestemunho) }
+        : undefined,
+    };
+  }
+
+  const alreadyLogged = state.batizados.some(
+    (b) => b.id === contactId || b.name.toLowerCase() === params.personName.toLowerCase()
+  );
+  const nextBatizados = alreadyLogged
+    ? state.batizados
+    : [
+        {
+          id: contactId,
+          name: params.personName,
+          address: params.address,
+          baptizedAtISO: params.dateISO,
+          finalTestemunho: Math.round(params.finalTestemunho),
+          notes: 'Batizado na Capela da Vila Mariana com testemunho firme de Jesus Cristo.',
+        },
+        ...state.batizados,
+      ];
+
+  state = {
+    ...state,
+    missionPoints: state.missionPoints + 150,
+    livroDeArea: nextContacts,
+    batizados: nextBatizados,
+  };
+  completeBaptismAppointmentsForNpc(contactId, params.personName);
   persistAndEmit();
 }
 
@@ -309,6 +296,7 @@ export function registrarContatoECompromisso(params: {
     residenceId: params.residenceId ?? null,
     location: params.location ?? null,
     source: 'npc_dialogue',
+    appointmentType: 'visit',
   });
 }
 
@@ -318,3 +306,26 @@ export function resetRpgState(): void {
   state = createInitialRpgState();
   persistAndEmit();
 }
+
+export function resetAllMissionProgress(): void {
+  const storage = getSafeStorage();
+  if (storage) {
+    try {
+      storage.removeItem(RPG_STORAGE_KEY);
+      storage.removeItem('cts_residents_progress_v1');
+      storage.removeItem('cts_daily_mission_progress_v1');
+      storage.removeItem('cts_seeded_initial_visits_v1');
+      storage.removeItem('cts_interactive_house_pool_v1');
+      storage.removeItem('cts_game_calendar_v1');
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  resetDayClockStorage();
+  resetGameCalendar();
+  resetPlannerStorage();
+  resetHousePoolState();
+  state = createInitialRpgState();
+  persistAndEmit();
+}
+

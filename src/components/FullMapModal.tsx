@@ -115,15 +115,30 @@ export function FullMapModal({ colliders, snapshot, onClose }: FullMapModalProps
           ctx.fillStyle = '#f59e0b';
           ctx.fillRect(-5.5, -5.5, 11, 11);
           ctx.strokeRect(-5.5, -5.5, 11, 11);
+        } else if (marker.kind === 'chapel') {
+          ctx.fillStyle = '#c084fc';
+          ctx.beginPath();
+          ctx.moveTo(0, -8);
+          ctx.lineTo(7.5, 0);
+          ctx.lineTo(0, 8);
+          ctx.lineTo(-7.5, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fde68a';
+          ctx.fillRect(-1.5, -4, 3, 8);
+          ctx.fillRect(-4, -1.5, 8, 3);
         } else {
           ctx.fillStyle =
-            marker.kind === 'pending_visit'
-              ? '#34d399'
-              : marker.kind === 'scheduled_visit'
-                ? '#60a5fa'
-                : '#cbd5e1';
+            marker.kind === 'baptism_visit'
+              ? '#fbbf24'
+              : marker.kind === 'pending_visit'
+                ? '#34d399'
+                : marker.kind === 'scheduled_visit'
+                  ? '#60a5fa'
+                  : '#cbd5e1';
           ctx.beginPath();
-          ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+          ctx.arc(0, 0, marker.kind === 'baptism_visit' ? 6.2 : 5.2, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
         }
@@ -257,6 +272,14 @@ export function FullMapModal({ colliders, snapshot, onClose }: FullMapModalProps
             <span className="flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 bg-[#f59e0b] border border-[#0e1116]" />
               <span>Casa da Dupla</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block w-2.5 h-2.5 rotate-45 bg-[#c084fc] border border-[#0e1116]" />
+              <span>Capela</span>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#fbbf24] border border-[#0e1116]" />
+              <span>Batismo</span>
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#34d399] border border-[#0e1116]" />

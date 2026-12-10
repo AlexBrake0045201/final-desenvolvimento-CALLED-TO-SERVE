@@ -298,7 +298,8 @@ class StaticBatchCollector {
     parent: THREE.Group,
     materials: Record<string, THREE.Material>,
     castShadowsEnabled: boolean,
-    trackedGeos: THREE.BufferGeometry[]
+    trackedGeos: THREE.BufferGeometry[],
+    receiveShadowsEnabled = true
   ): number {
     let drawCalls = 0;
     for (const bucket of this.buckets.values()) {
@@ -316,7 +317,7 @@ class StaticBatchCollector {
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = castShadowsEnabled && bucket.castShadow;
-      mesh.receiveShadow = true;
+      mesh.receiveShadow = receiveShadowsEnabled;
       mesh.renderOrder = bucket.renderOrder;
       parent.add(mesh);
       drawCalls++;
@@ -834,7 +835,8 @@ export function buildNeighborhoodDetachedHouses(
   maxAnisotropy: number,
   castShadows: boolean,
   spatialGrid?: SpatialWorldGrid,
-  resourceTracker?: ResourceTracker
+  resourceTracker?: ResourceTracker,
+  mobileLite = false
 ): NeighborhoodHousesHandle {
   const group = new THREE.Group();
   group.name = 'neighborhood-detached-houses';
@@ -854,10 +856,10 @@ export function buildNeighborhoodDetachedHouses(
     };
   }
 
-  const tex = getSharedArchitecturalTextures(resourceTracker, maxAnisotropy);
+  const tex = mobileLite ? null : getSharedArchitecturalTextures(resourceTracker, maxAnisotropy);
   const pbrRes = maxAnisotropy <= 4 ? 512 : 1024;
-  const roofPbr = getRoofTilePbr(resourceTracker, maxAnisotropy, pbrRes);
-  const soilPbr = getSoilPbr(resourceTracker, maxAnisotropy, pbrRes);
+  const roofPbr = mobileLite ? null : getRoofTilePbr(resourceTracker, maxAnisotropy, pbrRes);
+  const soilPbr = mobileLite ? null : getSoilPbr(resourceTracker, maxAnisotropy, pbrRes);
   const trackedGeos: THREE.BufferGeometry[] = [];
   const trackedMats: THREE.Material[] = [];
   const trackedInstanced: THREE.InstancedMesh[] = [];
@@ -866,129 +868,187 @@ export function buildNeighborhoodDetachedHouses(
     return m;
   };
 
-  // Shared materials across all 68 houses
-  const materials: Record<string, THREE.Material> = {
-    stone: trackM(
-      new THREE.MeshStandardMaterial({
-        map: tex.stoneMap,
-        normalMap: tex.stoneNormal,
-        normalScale: new THREE.Vector2(1.05, 1.05),
-        roughness: 0.86,
-        metalness: 0.0,
-        envMapIntensity: 0.45,
-      })
-    ),
-    garageDoor: trackM(
-      new THREE.MeshStandardMaterial({
-        map: tex.garageDoorMap,
-        normalMap: tex.garageDoorNormal,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.42,
-        metalness: 0.28,
-        envMapIntensity: 0.78,
-      })
-    ),
-    porchTile: trackM(
-      new THREE.MeshStandardMaterial({
-        map: tex.porchTileMap,
-        normalMap: tex.porchTileNormal,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.74,
-        metalness: 0.02,
-        envMapIntensity: 0.5,
-      })
-    ),
-    steppingStone: trackM(
-      new THREE.MeshStandardMaterial({
-        map: tex.porchTileMap,
-        normalMap: tex.porchTileNormal,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.76,
-        metalness: 0.02,
-        envMapIntensity: 0.5,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      })
-    ),
-    brushedSteel: trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xc2c8d0,
-        roughness: 0.28,
-        metalness: 0.82,
-        envMapIntensity: 0.95,
-      })
-    ),
-    glass: trackM(
-      new THREE.MeshPhysicalMaterial({
-        color: 0x456582,
-        roughness: 0.05,
-        metalness: 0.12,
-        ior: 1.52,
-        reflectivity: 0.92,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
-        envMapIntensity: 1.9,
-        transparent: true,
-        opacity: 0.68,
-      })
-    ),
-    curtain: trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xece6dc,
-        roughness: 0.92,
-        metalness: 0.0,
-        envMapIntensity: 0.24,
-      })
-    ),
-    interiorShadow: trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0x1e2228,
-        roughness: 0.95,
-        metalness: 0.0,
-        envMapIntensity: 0.12,
-      })
-    ),
-    flatRoof: trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0x5c6066,
-        roughness: 0.9,
-        metalness: 0.02,
-        envMapIntensity: 0.4,
-      })
-    ),
-    sconceGlow: trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xfff3d8,
-        emissive: 0xffb85c,
-        emissiveIntensity: 1.5,
-        roughness: 0.22,
-        metalness: 0.0,
-      })
-    ),
-    soil: trackM(
-      new THREE.MeshStandardMaterial({
-        map: soilPbr.map,
-        normalMap: soilPbr.normalMap,
-        normalScale: new THREE.Vector2(1.15, 1.15),
-        roughnessMap: soilPbr.roughnessMap,
-        aoMap: soilPbr.aoMap,
-        aoMapIntensity: 0.9,
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.28,
-      })
-    ),
-  };
+  // Shared materials across all 68 houses (Desktop PBR vs Mobile Lite MeshLambertMaterial)
+  const materials: Record<string, THREE.Material> = mobileLite
+    ? {
+        stone: trackM(new THREE.MeshLambertMaterial({ color: 0x8d887e })),
+        garageDoor: trackM(new THREE.MeshLambertMaterial({ color: 0x4b515a })),
+        porchTile: trackM(new THREE.MeshLambertMaterial({ color: 0xc8c0b4 })),
+        steppingStone: trackM(
+          new THREE.MeshLambertMaterial({
+            color: 0xc8c0b4,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+          })
+        ),
+        brushedSteel: trackM(new THREE.MeshLambertMaterial({ color: 0xc2c8d0 })),
+        glass: trackM(
+          new THREE.MeshLambertMaterial({
+            color: 0x456582,
+            transparent: true,
+            opacity: 0.68,
+          })
+        ),
+        curtain: trackM(new THREE.MeshLambertMaterial({ color: 0xece6dc })),
+        interiorShadow: trackM(new THREE.MeshLambertMaterial({ color: 0x1e2228 })),
+        flatRoof: trackM(new THREE.MeshLambertMaterial({ color: 0x5c6066 })),
+        sconceGlow: trackM(
+          new THREE.MeshLambertMaterial({
+            color: 0xfff3d8,
+            emissive: 0xffb85c,
+            emissiveIntensity: 1.5,
+          })
+        ),
+        soil: trackM(new THREE.MeshLambertMaterial({ color: 0x4b3b2c })),
+      }
+    : {
+        stone: trackM(
+          new THREE.MeshStandardMaterial({
+            map: tex!.stoneMap,
+            normalMap: tex!.stoneNormal,
+            normalScale: new THREE.Vector2(1.05, 1.05),
+            roughness: 0.86,
+            metalness: 0.0,
+            envMapIntensity: 0.45,
+          })
+        ),
+        garageDoor: trackM(
+          new THREE.MeshStandardMaterial({
+            map: tex!.garageDoorMap,
+            normalMap: tex!.garageDoorNormal,
+            normalScale: new THREE.Vector2(0.75, 0.75),
+            roughness: 0.42,
+            metalness: 0.28,
+            envMapIntensity: 0.78,
+          })
+        ),
+        porchTile: trackM(
+          new THREE.MeshStandardMaterial({
+            map: tex!.porchTileMap,
+            normalMap: tex!.porchTileNormal,
+            normalScale: new THREE.Vector2(0.75, 0.75),
+            roughness: 0.74,
+            metalness: 0.02,
+            envMapIntensity: 0.5,
+          })
+        ),
+        steppingStone: trackM(
+          new THREE.MeshStandardMaterial({
+            map: tex!.porchTileMap,
+            normalMap: tex!.porchTileNormal,
+            normalScale: new THREE.Vector2(0.75, 0.75),
+            roughness: 0.76,
+            metalness: 0.02,
+            envMapIntensity: 0.5,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+          })
+        ),
+        brushedSteel: trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xc2c8d0,
+            roughness: 0.28,
+            metalness: 0.82,
+            envMapIntensity: 0.95,
+          })
+        ),
+        glass: trackM(
+          new THREE.MeshPhysicalMaterial({
+            color: 0x456582,
+            roughness: 0.05,
+            metalness: 0.12,
+            ior: 1.52,
+            reflectivity: 0.92,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.04,
+            envMapIntensity: 1.9,
+            transparent: true,
+            opacity: 0.68,
+          })
+        ),
+        curtain: trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xece6dc,
+            roughness: 0.92,
+            metalness: 0.0,
+            envMapIntensity: 0.24,
+          })
+        ),
+        interiorShadow: trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x1e2228,
+            roughness: 0.95,
+            metalness: 0.0,
+            envMapIntensity: 0.12,
+          })
+        ),
+        flatRoof: trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0x5c6066,
+            roughness: 0.9,
+            metalness: 0.02,
+            envMapIntensity: 0.4,
+          })
+        ),
+        sconceGlow: trackM(
+          new THREE.MeshStandardMaterial({
+            color: 0xfff3d8,
+            emissive: 0xffb85c,
+            emissiveIntensity: 1.5,
+            roughness: 0.22,
+            metalness: 0.0,
+          })
+        ),
+        soil: trackM(
+          new THREE.MeshStandardMaterial({
+            map: soilPbr!.map,
+            normalMap: soilPbr!.normalMap,
+            normalScale: new THREE.Vector2(1.15, 1.15),
+            roughnessMap: soilPbr!.roughnessMap,
+            aoMap: soilPbr!.aoMap,
+            aoMapIntensity: 0.9,
+            roughness: 0.94,
+            metalness: 0.0,
+            envMapIntensity: 0.28,
+          })
+        ),
+      };
+
+  const LITE_STUCCO_COLORS = [0xe8dfd0, 0xf0f4f7, 0xe8e2d5, 0xede6da];
+  const LITE_ROOF_COLORS = [0x9c4d38, 0x3b414b, 0x7a4232, 0x525862];
+  const LITE_WOOD_COLORS = [0x8a5b36, 0xa8713e, 0x734928, 0x946239];
 
   PALETTES.forEach((p, idx) => {
+    if (mobileLite) {
+      materials[`stucco_${idx}`] = trackM(
+        new THREE.MeshLambertMaterial({
+          color: LITE_STUCCO_COLORS[idx % LITE_STUCCO_COLORS.length],
+        })
+      );
+      materials[`roof_${idx}`] = trackM(
+        new THREE.MeshLambertMaterial({
+          color: LITE_ROOF_COLORS[idx % LITE_ROOF_COLORS.length],
+        })
+      );
+      materials[`wood_${idx}`] = trackM(
+        new THREE.MeshLambertMaterial({
+          color: LITE_WOOD_COLORS[idx % LITE_WOOD_COLORS.length],
+        })
+      );
+      materials[`trim_${idx}`] = trackM(new THREE.MeshLambertMaterial({ color: p.trimColor }));
+      materials[`sash_${idx}`] = trackM(new THREE.MeshLambertMaterial({ color: p.sashColor }));
+      return;
+    }
+
     const stuccoMat = trackM(
       new THREE.MeshStandardMaterial({
         color: p.stuccoColor,
-        map: tex.stuccoMap,
-        normalMap: tex.stuccoNormal,
+        map: tex!.stuccoMap,
+        normalMap: tex!.stuccoNormal,
         normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: tex.stuccoRoughness,
+        roughnessMap: tex!.stuccoRoughness,
         roughness: 0.9,
         metalness: 0.0,
         envMapIntensity: 0.54,
@@ -999,11 +1059,11 @@ export function buildNeighborhoodDetachedHouses(
     materials[`roof_${idx}`] = trackM(
       new THREE.MeshStandardMaterial({
         color: p.roofColor,
-        map: roofPbr.map,
-        normalMap: roofPbr.normalMap,
+        map: roofPbr!.map,
+        normalMap: roofPbr!.normalMap,
         normalScale: new THREE.Vector2(1.2, 1.2),
-        roughnessMap: roofPbr.roughnessMap,
-        aoMap: roofPbr.aoMap,
+        roughnessMap: roofPbr!.roughnessMap,
+        aoMap: roofPbr!.aoMap,
         aoMapIntensity: 0.86,
         roughness: p.roofRoughness,
         metalness: idx === 1 ? 0.08 : 0.02,
@@ -1013,8 +1073,8 @@ export function buildNeighborhoodDetachedHouses(
     materials[`wood_${idx}`] = trackM(
       new THREE.MeshStandardMaterial({
         color: p.woodColor,
-        map: tex.woodSlatsMap,
-        normalMap: tex.woodSlatsNormal,
+        map: tex!.woodSlatsMap,
+        normalMap: tex!.woodSlatsNormal,
         normalScale: new THREE.Vector2(0.9, 0.9),
         roughness: 0.68,
         metalness: 0.02,
@@ -1891,132 +1951,134 @@ export function buildNeighborhoodDetachedHouses(
     pushFoliage(grassPlacements, mainX1 - 0.85, GROUND_Y, borderTuftZ, 1.02, 'grass');
   }
 
-  const staticDrawCalls = collector.finalize(group, materials, castShadows, trackedGeos);
+  const staticDrawCalls = collector.finalize(group, materials, castShadows, trackedGeos, !mobileLite);
 
-  // Build 2 shared InstancedMeshes for all grass tufts and tropical broad leaves across all 68 houses
-  const grassGeo = new THREE.PlaneGeometry(0.048, 0.45, 1, 4);
-  const gPos = grassGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < gPos.count; i++) {
-    const gx = gPos.getX(i);
-    const gy = gPos.getY(i) + 0.225;
-    const t = gy / 0.45;
-    gPos.setX(i, gx * Math.max(0.06, 1.0 - t * 0.94));
-    gPos.setY(i, gy * (1.0 - t * 0.22));
-    gPos.setZ(i, t * t * 0.21);
-  }
-  grassGeo.computeVertexNormals();
-  trackedGeos.push(grassGeo);
-
-  const broadGeo = new THREE.PlaneGeometry(0.28, 0.5, 2, 5);
-  const bPos = broadGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < bPos.count; i++) {
-    const bx = bPos.getX(i);
-    const by = bPos.getY(i) + 0.25;
-    const t = by / 0.5;
-    const widthCurve =
-      t < 0.2
-        ? 0.18 + (t / 0.2) * 0.62
-        : t < 0.55
-          ? 0.8 + ((t - 0.2) / 0.35) * 0.2
-          : Math.max(0.05, 1.0 - ((t - 0.55) / 0.45) * 0.95);
-    bPos.setX(i, bx * widthCurve);
-    bPos.setY(i, by * (1.0 - t * 0.18));
-    bPos.setZ(i, Math.pow(t, 1.6) * 0.23 + Math.abs(bx) * 0.15);
-  }
-  broadGeo.computeVertexNormals();
-  trackedGeos.push(broadGeo);
-
-  const foliageMat = trackM(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.68,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-      envMapIntensity: 0.48,
-    })
-  );
-
-  const bladesPerTuft = 9;
-  const leavesPerBroad = 10;
-  const leavesPerShrub = 24;
-
-  const totalGrass = grassPlacements.length * bladesPerTuft;
-  const totalBroad = broadPlacements.reduce(
-    (sum, p) => sum + (p.kind === 'shrub' ? leavesPerShrub : leavesPerBroad),
-    0
-  );
-
-  const dummy = new THREE.Object3D();
-  dummy.rotation.order = 'YXZ';
-  const cLeaf = new THREE.Color();
   let foliageDraws = 0;
+  if (!mobileLite) {
+    // Build 2 shared InstancedMeshes for all grass tufts and tropical broad leaves across all 68 houses
+    const grassGeo = new THREE.PlaneGeometry(0.048, 0.45, 1, 4);
+    const gPos = grassGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < gPos.count; i++) {
+      const gx = gPos.getX(i);
+      const gy = gPos.getY(i) + 0.225;
+      const t = gy / 0.45;
+      gPos.setX(i, gx * Math.max(0.06, 1.0 - t * 0.94));
+      gPos.setY(i, gy * (1.0 - t * 0.22));
+      gPos.setZ(i, t * t * 0.21);
+    }
+    grassGeo.computeVertexNormals();
+    trackedGeos.push(grassGeo);
 
-  if (totalGrass > 0) {
-    const grassInst = new THREE.InstancedMesh(grassGeo, foliageMat, totalGrass);
-    grassInst.castShadow = false;
-    grassInst.receiveShadow = true;
-    let gi = 0;
-    grassPlacements.forEach((gp, pIdx) => {
-      for (let k = 0; k < bladesPerTuft; k++) {
-        const s = pIdx * 31 + k * 13 + 7;
-        const f1 = ((Math.sin(s * 12.9898) * 43758.5453) % 1 + 1) % 1;
-        const f2 = ((Math.sin(s * 78.233) * 29341.713) % 1 + 1) % 1;
-        const ang = (k / bladesPerTuft) * Math.PI * 2 + f1 * 0.6;
-        const rad = (0.02 + f2 * 0.08) * gp.scale;
-        dummy.position.set(gp.x + Math.cos(ang) * rad, gp.y, gp.z + Math.sin(ang) * rad);
-        dummy.rotation.set(0.2 + f2 * 0.4, ang, (f1 - 0.5) * 0.25);
-        const sx = gp.scale * (0.84 + f1 * 0.36);
-        const sy = gp.scale * (0.78 + f2 * 0.46);
-        dummy.scale.set(sx, sy, sx);
-        dummy.updateMatrix();
-        grassInst.setMatrixAt(gi, dummy.matrix);
-        cLeaf.setHSL(0.24 + (f1 - 0.5) * 0.04, 0.44 + f2 * 0.14, 0.26 + f1 * 0.11);
-        grassInst.setColorAt(gi, cLeaf);
-        gi++;
-      }
-    });
-    grassInst.instanceMatrix.needsUpdate = true;
-    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
-    grassInst.computeBoundingSphere();
-    group.add(grassInst);
-    trackedInstanced.push(grassInst);
-    foliageDraws++;
-  }
+    const broadGeo = new THREE.PlaneGeometry(0.28, 0.5, 2, 5);
+    const bPos = broadGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bPos.count; i++) {
+      const bx = bPos.getX(i);
+      const by = bPos.getY(i) + 0.25;
+      const t = by / 0.5;
+      const widthCurve =
+        t < 0.2
+          ? 0.18 + (t / 0.2) * 0.62
+          : t < 0.55
+            ? 0.8 + ((t - 0.2) / 0.35) * 0.2
+            : Math.max(0.05, 1.0 - ((t - 0.55) / 0.45) * 0.95);
+      bPos.setX(i, bx * widthCurve);
+      bPos.setY(i, by * (1.0 - t * 0.18));
+      bPos.setZ(i, Math.pow(t, 1.6) * 0.23 + Math.abs(bx) * 0.15);
+    }
+    broadGeo.computeVertexNormals();
+    trackedGeos.push(broadGeo);
 
-  if (totalBroad > 0) {
-    const broadInst = new THREE.InstancedMesh(broadGeo, foliageMat, totalBroad);
-    broadInst.castShadow = castShadows;
-    broadInst.receiveShadow = true;
-    let bi = 0;
-    broadPlacements.forEach((bp, pIdx) => {
-      const isShrub = bp.kind === 'shrub';
-      const nLeaves = isShrub ? leavesPerShrub : leavesPerBroad;
-      for (let k = 0; k < nLeaves; k++) {
-        const s = pIdx * 47 + k * 19 + 11;
-        const f1 = ((Math.sin(s * 19.193) * 41253.173) % 1 + 1) % 1;
-        const f2 = ((Math.sin(s * 63.711) * 19843.627) % 1 + 1) % 1;
-        const tier = isShrub ? Math.floor((k / nLeaves) * 3) : Math.floor((k / nLeaves) * 2);
-        const ang = k * 2.39996 + f1 * 0.45;
-        const rad = (isShrub ? 0.06 + (2 - tier) * 0.1 + f2 * 0.1 : 0.03 + f2 * 0.09) * bp.scale;
-        const yLift = isShrub ? tier * 0.15 * bp.scale : tier * 0.05 * bp.scale;
-        dummy.position.set(bp.x + Math.cos(ang) * rad, bp.y + yLift, bp.z + Math.sin(ang) * rad);
-        const tiltOut = (isShrub ? 0.34 + (2 - tier) * 0.2 : 0.42 + (1 - tier) * 0.22) + f2 * 0.2;
-        dummy.rotation.set(tiltOut, ang, (f1 - 0.5) * 0.22);
-        const ls = bp.scale * (0.76 + f1 * 0.44);
-        dummy.scale.set(ls, ls, ls);
-        dummy.updateMatrix();
-        broadInst.setMatrixAt(bi, dummy.matrix);
-        cLeaf.setHSL(0.28 + (f1 - 0.5) * 0.035, 0.48 + f2 * 0.13, 0.2 + tier * 0.045 + f1 * 0.07);
-        broadInst.setColorAt(bi, cLeaf);
-        bi++;
-      }
-    });
-    broadInst.instanceMatrix.needsUpdate = true;
-    if (broadInst.instanceColor) broadInst.instanceColor.needsUpdate = true;
-    broadInst.computeBoundingSphere();
-    group.add(broadInst);
-    trackedInstanced.push(broadInst);
-    foliageDraws++;
+    const foliageMat = trackM(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.68,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        envMapIntensity: 0.48,
+      })
+    );
+
+    const bladesPerTuft = 9;
+    const leavesPerBroad = 10;
+    const leavesPerShrub = 24;
+
+    const totalGrass = grassPlacements.length * bladesPerTuft;
+    const totalBroad = broadPlacements.reduce(
+      (sum, p) => sum + (p.kind === 'shrub' ? leavesPerShrub : leavesPerBroad),
+      0
+    );
+
+    const dummy = new THREE.Object3D();
+    dummy.rotation.order = 'YXZ';
+    const cLeaf = new THREE.Color();
+
+    if (totalGrass > 0) {
+      const grassInst = new THREE.InstancedMesh(grassGeo, foliageMat, totalGrass);
+      grassInst.castShadow = false;
+      grassInst.receiveShadow = true;
+      let gi = 0;
+      grassPlacements.forEach((gp, pIdx) => {
+        for (let k = 0; k < bladesPerTuft; k++) {
+          const s = pIdx * 31 + k * 13 + 7;
+          const f1 = ((Math.sin(s * 12.9898) * 43758.5453) % 1 + 1) % 1;
+          const f2 = ((Math.sin(s * 78.233) * 29341.713) % 1 + 1) % 1;
+          const ang = (k / bladesPerTuft) * Math.PI * 2 + f1 * 0.6;
+          const rad = (0.02 + f2 * 0.08) * gp.scale;
+          dummy.position.set(gp.x + Math.cos(ang) * rad, gp.y, gp.z + Math.sin(ang) * rad);
+          dummy.rotation.set(0.2 + f2 * 0.4, ang, (f1 - 0.5) * 0.25);
+          const sx = gp.scale * (0.84 + f1 * 0.36);
+          const sy = gp.scale * (0.78 + f2 * 0.46);
+          dummy.scale.set(sx, sy, sx);
+          dummy.updateMatrix();
+          grassInst.setMatrixAt(gi, dummy.matrix);
+          cLeaf.setHSL(0.24 + (f1 - 0.5) * 0.04, 0.44 + f2 * 0.14, 0.26 + f1 * 0.11);
+          grassInst.setColorAt(gi, cLeaf);
+          gi++;
+        }
+      });
+      grassInst.instanceMatrix.needsUpdate = true;
+      if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+      grassInst.computeBoundingSphere();
+      group.add(grassInst);
+      trackedInstanced.push(grassInst);
+      foliageDraws++;
+    }
+
+    if (totalBroad > 0) {
+      const broadInst = new THREE.InstancedMesh(broadGeo, foliageMat, totalBroad);
+      broadInst.castShadow = castShadows;
+      broadInst.receiveShadow = true;
+      let bi = 0;
+      broadPlacements.forEach((bp, pIdx) => {
+        const isShrub = bp.kind === 'shrub';
+        const nLeaves = isShrub ? leavesPerShrub : leavesPerBroad;
+        for (let k = 0; k < nLeaves; k++) {
+          const s = pIdx * 47 + k * 19 + 11;
+          const f1 = ((Math.sin(s * 19.193) * 41253.173) % 1 + 1) % 1;
+          const f2 = ((Math.sin(s * 63.711) * 19843.627) % 1 + 1) % 1;
+          const tier = isShrub ? Math.floor((k / nLeaves) * 3) : Math.floor((k / nLeaves) * 2);
+          const ang = k * 2.39996 + f1 * 0.45;
+          const rad = (isShrub ? 0.06 + (2 - tier) * 0.1 + f2 * 0.1 : 0.03 + f2 * 0.09) * bp.scale;
+          const yLift = isShrub ? tier * 0.15 * bp.scale : tier * 0.05 * bp.scale;
+          dummy.position.set(bp.x + Math.cos(ang) * rad, bp.y + yLift, bp.z + Math.sin(ang) * rad);
+          const tiltOut = (isShrub ? 0.34 + (2 - tier) * 0.2 : 0.42 + (1 - tier) * 0.22) + f2 * 0.2;
+          dummy.rotation.set(tiltOut, ang, (f1 - 0.5) * 0.22);
+          const ls = bp.scale * (0.76 + f1 * 0.44);
+          dummy.scale.set(ls, ls, ls);
+          dummy.updateMatrix();
+          broadInst.setMatrixAt(bi, dummy.matrix);
+          cLeaf.setHSL(0.28 + (f1 - 0.5) * 0.035, 0.48 + f2 * 0.13, 0.2 + tier * 0.045 + f1 * 0.07);
+          broadInst.setColorAt(bi, cLeaf);
+          bi++;
+        }
+      });
+      broadInst.instanceMatrix.needsUpdate = true;
+      if (broadInst.instanceColor) broadInst.instanceColor.needsUpdate = true;
+      broadInst.computeBoundingSphere();
+      group.add(broadInst);
+      trackedInstanced.push(broadInst);
+      foliageDraws++;
+    }
   }
 
   return {
@@ -2025,15 +2087,15 @@ export function buildNeighborhoodDetachedHouses(
     drawCallCount: staticDrawCalls + foliageDraws,
     doorTargets,
     nightMaterials: {
-      glassMats: [materials.glass as THREE.MeshStandardMaterial],
-      curtainMats: [materials.curtain as THREE.MeshStandardMaterial],
-      sconceMats: [materials.sconceGlow as THREE.MeshStandardMaterial],
+      glassMats: [materials.glass as unknown as THREE.MeshStandardMaterial],
+      curtainMats: [materials.curtain as unknown as THREE.MeshStandardMaterial],
+      sconceMats: [materials.sconceGlow as unknown as THREE.MeshStandardMaterial],
     },
     dispose: () => {
       trackedInstanced.forEach((inst) => inst.dispose());
       trackedGeos.forEach((g) => g.dispose());
       trackedMats.forEach((m) => m.dispose());
-      tex.dispose();
+      tex?.dispose();
     },
   };
 }

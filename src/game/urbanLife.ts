@@ -353,6 +353,7 @@ export function buildUrbanEnhancements(params: {
   maxAnisotropy: number;
   castShadows: boolean;
   resourceTracker?: ResourceTracker;
+  mobileLite?: boolean;
 }): UrbanEnhancementsHandle {
   const {
     colliders,
@@ -362,6 +363,7 @@ export function buildUrbanEnhancements(params: {
     maxAnisotropy,
     castShadows,
     resourceTracker,
+    mobileLite = false,
   } = params;
   const grid = colliders.spatialGrid;
 
@@ -376,7 +378,12 @@ export function buildUrbanEnhancements(params: {
   const getTex = <T extends THREE.Texture>(key: string, factory: () => T): T =>
     resourceTracker ? resourceTracker.getOrCreateTexture(key, factory) : factory();
 
-  const sharedVeg = acquireSharedVegetationAssets(resourceTracker, maxAnisotropy, castShadows);
+  const sharedVeg = acquireSharedVegetationAssets(
+    resourceTracker,
+    maxAnisotropy,
+    castShadows,
+    mobileLite
+  );
   const sharedWindUniform = sharedVeg.sharedWindUniform;
   disposables.push(() => sharedVeg.disposeIfStandalone());
 
@@ -454,80 +461,111 @@ export function buildUrbanEnhancements(params: {
   stampBlockedBox(grid, COURT_MAX_X - 0.25, COURT_MAX_X + 0.25, COURT_GATE_MAX_Z + 0.05, COURT_MAX_Z + 0.25, COURT_FLOOR_Y + COURT_FENCE_H);
 
   // Chain-link fence materials (cached in ResourceTracker when available)
-  const chainTex = getTex('urban:chain-link-tex', () => createChainLinkTexture(maxAnisotropy));
-  const netTex = getTex('urban:goal-net-tex', () => createGoalNetTexture(maxAnisotropy));
+  const chainTex = getTex('urban:chain-link-tex', () => createChainLinkTexture(mobileLite ? 1 : maxAnisotropy));
+  const netTex = getTex('urban:goal-net-tex', () => createGoalNetTexture(mobileLite ? 1 : maxAnisotropy));
 
-  const galvMat = getMat('urban:galv-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xc2cbd4,
-      metalness: 0.78,
-      roughness: 0.34,
-      envMapIntensity: 0.95,
-    })
+  const galvMat = getMat(mobileLite ? 'urban:galv-mat-lite' : 'urban:galv-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xc2cbd4 })
+      : new THREE.MeshStandardMaterial({
+          color: 0xc2cbd4,
+          metalness: 0.78,
+          roughness: 0.34,
+          envMapIntensity: 0.95,
+        })
   );
-  const fenceCurbMat = getMat('urban:fence-curb-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xa9a59c,
-      roughness: 0.88,
-      metalness: 0.04,
-    })
+  const fenceCurbMat = getMat(mobileLite ? 'urban:fence-curb-mat-lite' : 'urban:fence-curb-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xa9a59c })
+      : new THREE.MeshStandardMaterial({
+          color: 0xa9a59c,
+          roughness: 0.88,
+          metalness: 0.04,
+        })
   );
-  const chainWireMat = getMat('urban:chain-wire-mat', () =>
-    new THREE.MeshStandardMaterial({
-      map: chainTex,
-      alphaTest: 0.34,
-      side: THREE.DoubleSide,
-      metalness: 0.68,
-      roughness: 0.36,
-      envMapIntensity: 0.85,
-    })
+  const chainWireMat = getMat(mobileLite ? 'urban:chain-wire-mat-lite' : 'urban:chain-wire-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          map: chainTex,
+          alphaTest: 0.34,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: chainTex,
+          alphaTest: 0.34,
+          side: THREE.DoubleSide,
+          metalness: 0.68,
+          roughness: 0.36,
+          envMapIntensity: 0.85,
+        })
   );
-  const courtLineMat = getMat('urban:court-line-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xf4f6f9,
-      roughness: 0.62,
-      metalness: 0.02,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    })
+  const courtLineMat = getMat(mobileLite ? 'urban:court-line-mat-lite' : 'urban:court-line-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          color: 0xf4f6f9,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xf4f6f9,
+          roughness: 0.62,
+          metalness: 0.02,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        })
   );
-  const goalPostMat = getMat('urban:goal-post-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xf4f6f8,
-      roughness: 0.36,
-      metalness: 0.35,
-    })
+  const goalPostMat = getMat(mobileLite ? 'urban:goal-post-mat-lite' : 'urban:goal-post-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xf4f6f8 })
+      : new THREE.MeshStandardMaterial({
+          color: 0xf4f6f8,
+          roughness: 0.36,
+          metalness: 0.35,
+        })
   );
-  const netMat = getMat('urban:net-mat', () =>
-    new THREE.MeshStandardMaterial({
-      map: netTex,
-      alphaTest: 0.32,
-      side: THREE.DoubleSide,
-      roughness: 0.82,
-      metalness: 0.0,
-    })
+  const netMat = getMat(mobileLite ? 'urban:net-mat-lite' : 'urban:net-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          map: netTex,
+          alphaTest: 0.32,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: netTex,
+          alphaTest: 0.32,
+          side: THREE.DoubleSide,
+          roughness: 0.82,
+          metalness: 0.0,
+        })
   );
-  const hoopArmMat = getMat('urban:hoop-arm-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0x243448,
-      roughness: 0.42,
-      metalness: 0.68,
-    })
+  const hoopArmMat = getMat(mobileLite ? 'urban:hoop-arm-mat-lite' : 'urban:hoop-arm-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0x243448 })
+      : new THREE.MeshStandardMaterial({
+          color: 0x243448,
+          roughness: 0.42,
+          metalness: 0.68,
+        })
   );
-  const hoopBoardMat = getMat('urban:hoop-board-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xf1f5f9,
-      roughness: 0.28,
-      metalness: 0.12,
-    })
+  const hoopBoardMat = getMat(mobileLite ? 'urban:hoop-board-mat-lite' : 'urban:hoop-board-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xf1f5f9 })
+      : new THREE.MeshStandardMaterial({
+          color: 0xf1f5f9,
+          roughness: 0.28,
+          metalness: 0.12,
+        })
   );
-  const hoopRimMat = getMat('urban:hoop-rim-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xe85a1c,
-      roughness: 0.35,
-      metalness: 0.52,
-    })
+  const hoopRimMat = getMat(mobileLite ? 'urban:hoop-rim-mat-lite' : 'urban:hoop-rim-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xe85a1c })
+      : new THREE.MeshStandardMaterial({
+          color: 0xe85a1c,
+          roughness: 0.35,
+          metalness: 0.52,
+        })
   );
 
   if (!resourceTracker) {
@@ -891,73 +929,98 @@ export function buildUrbanEnhancements(params: {
     if (!createdStoneTex) createdStoneTex = createPlazaStoneTextures(maxAnisotropy);
     return createdStoneTex;
   };
-  const stoneTex = {
-    map: getTex('urban:plaza-stone-map', () => ensureStoneTex().map),
-    normalMap: getTex('urban:plaza-stone-normal', () => ensureStoneTex().normalMap),
-  };
+  const stoneTex = mobileLite
+    ? null
+    : {
+        map: getTex('urban:plaza-stone-map', () => ensureStoneTex().map),
+        normalMap: getTex('urban:plaza-stone-normal', () => ensureStoneTex().normalMap),
+      };
 
-  const stoneWalkMat = getMat('urban:stone-walk-mat', () =>
-    new THREE.MeshStandardMaterial({
-      map: stoneTex.map,
-      normalMap: stoneTex.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      roughness: 0.86,
-      metalness: 0.02,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    })
+  const stoneWalkMat = getMat(mobileLite ? 'urban:stone-walk-mat-lite' : 'urban:stone-walk-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          color: 0xbeb5a6,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: stoneTex!.map,
+          normalMap: stoneTex!.normalMap,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughness: 0.86,
+          metalness: 0.02,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
   );
-  const planterCurbMat = getMat('urban:planter-curb-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xc8c0b4,
-      roughness: 0.85,
-      metalness: 0.03,
-    })
+  const planterCurbMat = getMat(mobileLite ? 'urban:planter-curb-mat-lite' : 'urban:planter-curb-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0xc8c0b4 })
+      : new THREE.MeshStandardMaterial({
+          color: 0xc8c0b4,
+          roughness: 0.85,
+          metalness: 0.03,
+        })
   );
-  const soilPbr = getSoilPbr(resourceTracker, maxAnisotropy, maxAnisotropy <= 4 ? 512 : 1024);
-  const mulchSoilMat = getMat('urban:mulch-soil-mat', () =>
-    new THREE.MeshStandardMaterial({
-      map: soilPbr.map,
-      normalMap: soilPbr.normalMap,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughnessMap: soilPbr.roughnessMap,
-      aoMap: soilPbr.aoMap,
-      aoMapIntensity: 0.9,
-      color: 0xb9a896,
-      roughness: 0.95,
-      metalness: 0.0,
-      envMapIntensity: 0.36,
-    })
+  const soilPbr = mobileLite
+    ? null
+    : getSoilPbr(resourceTracker, maxAnisotropy, maxAnisotropy <= 4 ? 512 : 1024);
+  const mulchSoilMat = getMat(mobileLite ? 'urban:mulch-soil-mat-lite' : 'urban:mulch-soil-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0x5c4a38 })
+      : new THREE.MeshStandardMaterial({
+          map: soilPbr!.map,
+          normalMap: soilPbr!.normalMap,
+          normalScale: new THREE.Vector2(1.05, 1.05),
+          roughnessMap: soilPbr!.roughnessMap,
+          aoMap: soilPbr!.aoMap,
+          aoMapIntensity: 0.9,
+          color: 0xb9a896,
+          roughness: 0.95,
+          metalness: 0.0,
+          envMapIntensity: 0.36,
+        })
   );
-  const benchWoodMat = getMat('urban:bench-wood-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0x9b643b,
-      roughness: 0.72,
-      metalness: 0.04,
-    })
+  const benchWoodMat = getMat(mobileLite ? 'urban:bench-wood-mat-lite' : 'urban:bench-wood-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0x9b643b })
+      : new THREE.MeshStandardMaterial({
+          color: 0x9b643b,
+          roughness: 0.72,
+          metalness: 0.04,
+        })
   );
-  const darkIronMat = getMat('urban:dark-iron-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0x22262c,
-      roughness: 0.44,
-      metalness: 0.74,
-      envMapIntensity: 0.85,
-    })
+  const darkIronMat = getMat(mobileLite ? 'urban:dark-iron-mat-lite' : 'urban:dark-iron-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({ color: 0x22262c })
+      : new THREE.MeshStandardMaterial({
+          color: 0x22262c,
+          roughness: 0.44,
+          metalness: 0.74,
+          envMapIntensity: 0.85,
+        })
   );
-  const lampGlowMat = getMat('urban:lamp-glow-mat', () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xfff0c8,
-      emissive: 0xffb94a,
-      emissiveIntensity: 1.85,
-      roughness: 0.2,
-      metalness: 0.05,
-    })
+  const lampGlowMat = getMat(mobileLite ? 'urban:lamp-glow-mat-lite' : 'urban:lamp-glow-mat', () =>
+    mobileLite
+      ? new THREE.MeshLambertMaterial({
+          color: 0xfff0c8,
+          emissive: 0xffb94a,
+          emissiveIntensity: 1.85,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xfff0c8,
+          emissive: 0xffb94a,
+          emissiveIntensity: 1.85,
+          roughness: 0.2,
+          metalness: 0.05,
+        })
   );
   if (!resourceTracker) {
     disposables.push(
-      () => stoneTex.map.dispose(),
-      () => stoneTex.normalMap.dispose(),
+      () => stoneTex?.map.dispose(),
+      () => stoneTex?.normalMap.dispose(),
       () => stoneWalkMat.dispose(),
       () => planterCurbMat.dispose(),
       () => mulchSoilMat.dispose(),
@@ -1413,133 +1476,135 @@ export function buildUrbanEnhancements(params: {
   tryPlaceTree(39.6, -9.2, 'ipe', 0.96);
   tryPlaceTree(8.5, -13.5, 'oiti', 0.92);
 
-  // Populate Urban Groves in residential block interiors
-  for (const gc of groveCenters) {
-    const clusterTrees = 2 + Math.floor(rand() * 3); // 2..4 trees per pocket
-    for (let t = 0; t < clusterTrees; t++) {
-      const ang = (t / clusterTrees) * Math.PI * 2 + rand() * 0.8;
-      const dist = t === 0 ? rand() * 1.2 : 3.2 + rand() * 3.0;
-      tryPlaceTree(gc.x + Math.cos(ang) * dist, gc.z + Math.sin(ang) * dist);
-    }
-
-    // Add 3-5 understory shrubs around each grove pocket
-    const shrubTries = 4 + Math.floor(rand() * 3);
-    for (let s = 0; s < shrubTries; s++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 1.6 + rand() * 4.2;
-      const sx = gc.x + Math.cos(ang) * dist;
-      const sz = gc.z + Math.sin(ang) * dist;
-      if (!isClearOfDetachedHouses(sx, sz, 3.6) || !isGrassRadiusClear(sx, sz, 1.0)) continue;
-      const sy = colliders.groundHeightAt(sx, sz) - 0.02;
-      const sc = 0.65 + rand() * 0.48;
-      dummy.position.set(sx, sy, sz);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(sc * (0.9 + rand() * 0.2), sc, sc * (0.9 + rand() * 0.2));
-      dummy.updateMatrix();
-      const col = new THREE.Color().setHSL(0.25 + (rand() - 0.5) * 0.05, 0.34, 0.84 + rand() * 0.18);
-      if (rand() < 0.55) {
-        shrubMatsA.push(dummy.matrix.clone());
-        shrubColsA.push(col);
-      } else {
-        shrubMatsB.push(dummy.matrix.clone());
-        shrubColsB.push(col);
+  // Populate Urban Groves in residential block interiors (reduced/clutter-free on mobileLite)
+  if (!mobileLite) {
+    for (const gc of groveCenters) {
+      const clusterTrees = 2 + Math.floor(rand() * 3); // 2..4 trees per pocket
+      for (let t = 0; t < clusterTrees; t++) {
+        const ang = (t / clusterTrees) * Math.PI * 2 + rand() * 0.8;
+        const dist = t === 0 ? rand() * 1.2 : 3.2 + rand() * 3.0;
+        tryPlaceTree(gc.x + Math.cos(ang) * dist, gc.z + Math.sin(ang) * dist);
       }
-    }
 
-    // Add 6-9 grass tufts per grove pocket
-    const tuftCount = 6 + Math.floor(rand() * 4);
-    for (let g = 0; g < tuftCount; g++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 1.0 + rand() * 5.2;
-      const gx = gc.x + Math.cos(ang) * dist;
-      const gz = gc.z + Math.sin(ang) * dist;
-      if (!grid) continue;
-      const cell = getGridCell(grid, gx, gz);
-      if (cell.surface !== 5 || cell.curb !== 0 || cell.blocked !== 0) continue;
-      const gy = colliders.groundHeightAt(gx, gz);
-      const sc = 0.8 + rand() * 0.65;
-      dummy.position.set(gx, gy, gz);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(sc, sc * (0.85 + rand() * 0.35), sc);
-      dummy.updateMatrix();
-      tuftMats.push(dummy.matrix.clone());
-      tuftCols.push(new THREE.Color().setHSL(0.25 + (rand() - 0.5) * 0.045, 0.36, 0.72 + rand() * 0.22));
-    }
-  }
-
-  // Dense neighborhood lawn & grassy margin scattering (clear of roads, sidewalks, houses, and spawns)
-  if (grid) {
-    const maxTotalTufts = maxAnisotropy <= 4 ? 1400 : 3400;
-    const lawnCandidates: Array<{ x: number; z: number }> = [];
-    for (let z = -172; z <= 172; z += 1.45) {
-      for (let x = -172; x <= 172; x += 1.45) {
-        const jx = x + (rand() - 0.5) * 1.15;
-        const jz = z + (rand() - 0.5) * 1.15;
-        if (Math.hypot(jx - playerSpawn.x, jz - playerSpawn.z) < 4.2) continue;
-        if (Math.hypot(jx - companionSpawn.x, jz - companionSpawn.z) < 4.2) continue;
-        // Keep Plot 3 green futsal court, school courtyard, plaza sand pit, and pilot house clear
-        if (jx >= -47.0 && jx <= -17.0 && jz >= -7.0 && jz <= 11.0) continue;
-        if (jx >= -48.5 && jx <= -4.5 && jz >= -44.5 && jz <= -6.5) continue;
-        if (jx >= 13.5 && jx <= 34.5 && jz >= -31.0 && jz <= -13.5) continue;
-        if (jx >= -13.5 && jx <= 3.5 && jz >= 22.0 && jz <= 39.5) continue;
-        if (!isClearOfDetachedHouses(jx, jz, 0.65)) continue;
-        const cell = getGridCell(grid, jx, jz);
-        if (cell.surface !== 5 || cell.curb !== 0 || cell.blocked !== 0 || cell.car !== 0 || cell.preservedBlocked !== 0) {
-          continue;
+      // Add 3-5 understory shrubs around each grove pocket
+      const shrubTries = 4 + Math.floor(rand() * 3);
+      for (let s = 0; s < shrubTries; s++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 1.6 + rand() * 4.2;
+        const sx = gc.x + Math.cos(ang) * dist;
+        const sz = gc.z + Math.sin(ang) * dist;
+        if (!isClearOfDetachedHouses(sx, sz, 3.6) || !isGrassRadiusClear(sx, sz, 1.0)) continue;
+        const sy = colliders.groundHeightAt(sx, sz) - 0.02;
+        const sc = 0.65 + rand() * 0.48;
+        dummy.position.set(sx, sy, sz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.set(sc * (0.9 + rand() * 0.2), sc, sc * (0.9 + rand() * 0.2));
+        dummy.updateMatrix();
+        const col = new THREE.Color().setHSL(0.25 + (rand() - 0.5) * 0.05, 0.34, 0.84 + rand() * 0.18);
+        if (rand() < 0.55) {
+          shrubMatsA.push(dummy.matrix.clone());
+          shrubColsA.push(col);
+        } else {
+          shrubMatsB.push(dummy.matrix.clone());
+          shrubColsB.push(col);
         }
-        if (!isGrassRadiusClear(jx, jz, 0.55)) continue;
-        lawnCandidates.push({ x: jx, z: jz });
+      }
+
+      // Add 6-9 grass tufts per grove pocket
+      const tuftCount = 6 + Math.floor(rand() * 4);
+      for (let g = 0; g < tuftCount; g++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 1.0 + rand() * 5.2;
+        const gx = gc.x + Math.cos(ang) * dist;
+        const gz = gc.z + Math.sin(ang) * dist;
+        if (!grid) continue;
+        const cell = getGridCell(grid, gx, gz);
+        if (cell.surface !== 5 || cell.curb !== 0 || cell.blocked !== 0) continue;
+        const gy = colliders.groundHeightAt(gx, gz);
+        const sc = 0.8 + rand() * 0.65;
+        dummy.position.set(gx, gy, gz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.set(sc, sc * (0.85 + rand() * 0.35), sc);
+        dummy.updateMatrix();
+        tuftMats.push(dummy.matrix.clone());
+        tuftCols.push(new THREE.Color().setHSL(0.25 + (rand() - 0.5) * 0.045, 0.36, 0.72 + rand() * 0.22));
       }
     }
 
-    // Shuffle deterministically so density is evenly organic up to the thermal cap
-    for (let i = lawnCandidates.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = lawnCandidates[i];
-      lawnCandidates[i] = lawnCandidates[j];
-      lawnCandidates[j] = tmp;
+    // Dense neighborhood lawn & grassy margin scattering (clear of roads, sidewalks, houses, and spawns)
+    if (grid) {
+      const maxTotalTufts = maxAnisotropy <= 4 ? 1400 : 3400;
+      const lawnCandidates: Array<{ x: number; z: number }> = [];
+      for (let z = -172; z <= 172; z += 1.45) {
+        for (let x = -172; x <= 172; x += 1.45) {
+          const jx = x + (rand() - 0.5) * 1.15;
+          const jz = z + (rand() - 0.5) * 1.15;
+          if (Math.hypot(jx - playerSpawn.x, jz - playerSpawn.z) < 4.2) continue;
+          if (Math.hypot(jx - companionSpawn.x, jz - companionSpawn.z) < 4.2) continue;
+          // Keep Plot 3 green futsal court, school courtyard, plaza sand pit, and pilot house clear
+          if (jx >= -47.0 && jx <= -17.0 && jz >= -7.0 && jz <= 11.0) continue;
+          if (jx >= -48.5 && jx <= -4.5 && jz >= -44.5 && jz <= -6.5) continue;
+          if (jx >= 13.5 && jx <= 34.5 && jz >= -31.0 && jz <= -13.5) continue;
+          if (jx >= -13.5 && jx <= 3.5 && jz >= 22.0 && jz <= 39.5) continue;
+          if (!isClearOfDetachedHouses(jx, jz, 0.65)) continue;
+          const cell = getGridCell(grid, jx, jz);
+          if (cell.surface !== 5 || cell.curb !== 0 || cell.blocked !== 0 || cell.car !== 0 || cell.preservedBlocked !== 0) {
+            continue;
+          }
+          if (!isGrassRadiusClear(jx, jz, 0.55)) continue;
+          lawnCandidates.push({ x: jx, z: jz });
+        }
+      }
+
+      // Shuffle deterministically so density is evenly organic up to the thermal cap
+      for (let i = lawnCandidates.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = lawnCandidates[i];
+        lawnCandidates[i] = lawnCandidates[j];
+        lawnCandidates[j] = tmp;
+      }
+
+      for (let i = 0; i < lawnCandidates.length && tuftMats.length < maxTotalTufts; i++) {
+        const lc = lawnCandidates[i];
+        const gy = colliders.groundHeightAt(lc.x, lc.z);
+        const sc = 0.72 + rand() * 0.72;
+        dummy.position.set(lc.x, gy, lc.z);
+        dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
+        dummy.scale.set(sc, sc * (0.82 + rand() * 0.42), sc);
+        dummy.updateMatrix();
+        tuftMats.push(dummy.matrix.clone());
+        tuftCols.push(new THREE.Color().setHSL(0.245 + (rand() - 0.5) * 0.05, 0.34 + rand() * 0.08, 0.68 + rand() * 0.24));
+      }
     }
 
-    for (let i = 0; i < lawnCandidates.length && tuftMats.length < maxTotalTufts; i++) {
-      const lc = lawnCandidates[i];
-      const gy = colliders.groundHeightAt(lc.x, lc.z);
-      const sc = 0.72 + rand() * 0.72;
-      dummy.position.set(lc.x, gy, lc.z);
-      dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
-      dummy.scale.set(sc, sc * (0.82 + rand() * 0.42), sc);
+    // Add planter shrubs
+    for (const ps of planterShrubPositions) {
+      dummy.position.set(ps.x, ps.y, ps.z);
+      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+      dummy.scale.set(ps.sc, ps.sc, ps.sc);
       dummy.updateMatrix();
-      tuftMats.push(dummy.matrix.clone());
-      tuftCols.push(new THREE.Color().setHSL(0.245 + (rand() - 0.5) * 0.05, 0.34 + rand() * 0.08, 0.68 + rand() * 0.24));
+      const col = new THREE.Color().setHSL(0.26 + (rand() - 0.5) * 0.04, 0.35, 0.9);
+      shrubMatsA.push(dummy.matrix.clone());
+      shrubColsA.push(col);
     }
-  }
-
-  // Add planter shrubs
-  for (const ps of planterShrubPositions) {
-    dummy.position.set(ps.x, ps.y, ps.z);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(ps.sc, ps.sc, ps.sc);
-    dummy.updateMatrix();
-    const col = new THREE.Color().setHSL(0.26 + (rand() - 0.5) * 0.04, 0.35, 0.9);
-    shrubMatsA.push(dummy.matrix.clone());
-    shrubColsA.push(col);
   }
 
   const attachTreeSpecies = (
     id: TreeSpeciesId,
     geo: { woodGeo: THREE.BufferGeometry; canopyGeo: THREE.BufferGeometry },
-    folMat: { material: THREE.MeshStandardMaterial; depthMaterial: THREE.MeshDepthMaterial }
+    folMat: { material: THREE.Material; depthMaterial: THREE.MeshDepthMaterial | null }
   ) => {
     const b = buckets[id];
     if (b.matrices.length === 0) return;
-    const woodInst = createInstancedLayer(geo.woodGeo, barkMat, b.matrices, b.trunkColors, castShadows, true);
+    const woodInst = createInstancedLayer(geo.woodGeo, barkMat, b.matrices, b.trunkColors, castShadows, !mobileLite);
     const leafInst = createInstancedLayer(
       geo.canopyGeo,
       folMat.material,
       b.matrices,
       b.leafColors,
       castShadows,
-      true,
-      castShadows ? folMat.depthMaterial : undefined
+      !mobileLite,
+      castShadows && folMat.depthMaterial ? folMat.depthMaterial : undefined
     );
     woodInst.name = `urban-grove-wood-${id}`;
     leafInst.name = `urban-grove-canopy-${id}`;
@@ -1556,19 +1621,19 @@ export function buildUrbanEnhancements(params: {
   attachTreeSpecies('palmeira', palmGeo, palmFoliage);
 
   if (shrubMatsA.length > 0) {
-    const instA = createInstancedLayer(shrubGeoA, shrubFoliage.material, shrubMatsA, shrubColsA, false, true);
+    const instA = createInstancedLayer(shrubGeoA, shrubFoliage.material, shrubMatsA, shrubColsA, false, !mobileLite);
     instA.name = 'urban-grove-shrubs-a';
     group.add(instA);
     disposables.push(() => instA.dispose());
   }
   if (shrubMatsB.length > 0) {
-    const instB = createInstancedLayer(shrubGeoB, shrubFoliage.material, shrubMatsB, shrubColsB, false, true);
+    const instB = createInstancedLayer(shrubGeoB, shrubFoliage.material, shrubMatsB, shrubColsB, false, !mobileLite);
     instB.name = 'urban-grove-shrubs-b';
     group.add(instB);
     disposables.push(() => instB.dispose());
   }
   if (tuftMats.length > 0) {
-    const instTuft = createInstancedLayer(tuftGeo, tuftMat, tuftMats, tuftCols, false, true);
+    const instTuft = createInstancedLayer(tuftGeo, tuftMat, tuftMats, tuftCols, false, !mobileLite);
     instTuft.name = 'urban-grove-grass-tufts';
     group.add(instTuft);
     disposables.push(() => instTuft.dispose());
@@ -1582,7 +1647,7 @@ export function buildUrbanEnhancements(params: {
     benchCount,
     lampCount,
     lampPositions,
-    lampGlowMat,
+    lampGlowMat: lampGlowMat as unknown as THREE.MeshStandardMaterial,
     update: (elapsedTime: number) => {
       sharedWindUniform.value = elapsedTime;
     },

@@ -1599,11 +1599,46 @@ function extractParkedCarShadows(
   return results;
 }
 
+function createSpatialGroundHeightLookup(
+  groundY: Float32Array,
+  minX: number,
+  minZ: number,
+  cellSize: number,
+  cols: number,
+  rows: number
+): (x: number, z: number) => number {
+  return (x: number, z: number): number => {
+    const gx = Math.max(0, Math.min(cols - 1, Math.floor((x - minX) / cellSize)));
+    const gz = Math.max(0, Math.min(rows - 1, Math.floor((z - minZ) / cellSize)));
+    return groundY[gz * cols + gx];
+  };
+}
+
+function createExternalMapDisposer(
+  uniqueGeos: Set<THREE.BufferGeometry>,
+  uniqueMats: Set<THREE.Material>,
+  sharedPbrTexSet: Set<THREE.Texture>
+): () => void {
+  return () => {
+    uniqueGeos.forEach((g) => g.dispose());
+    uniqueMats.forEach((m) => {
+      const std = m as THREE.MeshStandardMaterial;
+      if (std.map && !sharedPbrTexSet.has(std.map)) std.map.dispose();
+      if (std.normalMap && !sharedPbrTexSet.has(std.normalMap)) std.normalMap.dispose();
+      if (std.roughnessMap && !sharedPbrTexSet.has(std.roughnessMap)) std.roughnessMap.dispose();
+      if (std.aoMap && !sharedPbrTexSet.has(std.aoMap)) std.aoMap.dispose();
+      if (std.metalnessMap && !sharedPbrTexSet.has(std.metalnessMap)) std.metalnessMap.dispose();
+      m.dispose();
+    });
+  };
+}
+
 export async function loadExternalSaoPauloMap(
   maxAnisotropy: number,
   onProgress?: (pct: number) => void,
   resourceTracker?: ResourceTracker,
-  texSize = 256
+  texSize = 256,
+  mobileLite = false
 ): Promise<LoadedExternalMap> {
   const loader = new GLTFLoader();
   loader.setCrossOrigin('anonymous');
@@ -1637,6 +1672,7 @@ export async function loadExternalSaoPauloMap(
   onProgress?.(100);
 
   const rawScene: THREE.Group | undefined = gltf?.scene;
+  gltf = null;
   if (!rawScene) {
     throw new Error(
       `O arquivo GLB (${EXTERNAL_MAP_URL}) foi baixado, mas não contém uma cena 3D válida.`
@@ -1673,53 +1709,64 @@ export async function loadExternalSaoPauloMap(
   const aniso = Math.min(Math.max(1, maxAnisotropy || 1), 8);
   let meshCount = 0;
 
-  // Cached procedural PBR surface maps (registered inside ResourceTracker)
-  const asphaltPbr = getAsphaltPbr(resourceTracker, aniso, texSize);
-  const sidewalkPbr = getSidewalkPbr(resourceTracker, aniso, texSize);
-  const kerbPbr = getGraniteKerbPbr(resourceTracker, aniso, texSize);
-  const brickPbr = getBrickPbr(resourceTracker, aniso, texSize);
-  const soilPbr = getSoilPbr(resourceTracker, aniso, texSize);
-  const roofTilePbr = getRoofTilePbr(resourceTracker, aniso, texSize);
-  const archPbr = getSharedArchitecturalTextures(resourceTracker, aniso, texSize);
+  // Cached procedural PBR surface maps (PC / full quality only; Mobile Lite uses fast MeshLambertMaterial)
+  const asphaltPbr = mobileLite ? null : getAsphaltPbr(resourceTracker, aniso, texSize);
+  const sidewalkPbr = mobileLite ? null : getSidewalkPbr(resourceTracker, aniso, texSize);
+  const kerbPbr = mobileLite ? null : getGraniteKerbPbr(resourceTracker, aniso, texSize);
+  const brickPbr = mobileLite ? null : getBrickPbr(resourceTracker, aniso, texSize);
+  const soilPbr = mobileLite ? null : getSoilPbr(resourceTracker, aniso, texSize);
+  const roofTilePbr = mobileLite ? null : getRoofTilePbr(resourceTracker, aniso, texSize);
+  const archPbr = mobileLite ? null : getSharedArchitecturalTextures(resourceTracker, aniso, texSize);
 
-  for (const t of [
-    asphaltPbr.map,
-    asphaltPbr.normalMap,
-    asphaltPbr.roughnessMap,
-    asphaltPbr.aoMap,
-    sidewalkPbr.map,
-    sidewalkPbr.normalMap,
-    sidewalkPbr.roughnessMap,
-    sidewalkPbr.aoMap,
-    kerbPbr.map,
-    kerbPbr.normalMap,
-    kerbPbr.roughnessMap,
-    kerbPbr.aoMap,
-    brickPbr.map,
-    brickPbr.normalMap,
-    brickPbr.roughnessMap,
-    brickPbr.aoMap,
-    soilPbr.map,
-    soilPbr.normalMap,
-    soilPbr.roughnessMap,
-    soilPbr.aoMap,
-    roofTilePbr.map,
-    roofTilePbr.normalMap,
-    roofTilePbr.roughnessMap,
-    roofTilePbr.aoMap,
-    archPbr.stuccoMap,
-    archPbr.stuccoNormal,
-    archPbr.stuccoRoughness,
-    archPbr.roofTileMap,
-    archPbr.roofTileNormal,
-  ]) {
-    sharedPbrTexSet.add(t);
+  if (
+    asphaltPbr &&
+    sidewalkPbr &&
+    kerbPbr &&
+    brickPbr &&
+    soilPbr &&
+    roofTilePbr &&
+    archPbr
+  ) {
+    for (const t of [
+      asphaltPbr.map,
+      asphaltPbr.normalMap,
+      asphaltPbr.roughnessMap,
+      asphaltPbr.aoMap,
+      sidewalkPbr.map,
+      sidewalkPbr.normalMap,
+      sidewalkPbr.roughnessMap,
+      sidewalkPbr.aoMap,
+      kerbPbr.map,
+      kerbPbr.normalMap,
+      kerbPbr.roughnessMap,
+      kerbPbr.aoMap,
+      brickPbr.map,
+      brickPbr.normalMap,
+      brickPbr.roughnessMap,
+      brickPbr.aoMap,
+      soilPbr.map,
+      soilPbr.normalMap,
+      soilPbr.roughnessMap,
+      soilPbr.aoMap,
+      roofTilePbr.map,
+      roofTilePbr.normalMap,
+      roofTilePbr.roughnessMap,
+      roofTilePbr.aoMap,
+      archPbr.stuccoMap,
+      archPbr.stuccoNormal,
+      archPbr.stuccoRoughness,
+      archPbr.roofTileMap,
+      archPbr.roofTileNormal,
+    ]) {
+      sharedPbrTexSet.add(t);
+    }
   }
 
   const glbGlassMats: THREE.MeshStandardMaterial[] = [];
   const glbStreetLensMats: THREE.MeshStandardMaterial[] = [];
   const streetLampPositions: Array<{ x: number; y: number; z: number }> = [];
   const _lampCenter = new THREE.Vector3();
+  const mobileMatMap = new Map<THREE.Material, THREE.Material>();
 
   rawScene.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -1760,8 +1807,8 @@ export async function loadExternalSaoPauloMap(
     }
 
     mesh.frustumCulled = true;
-    mesh.receiveShadow = !isOriginalTreeMesh;
-    mesh.castShadow = !isOriginalTreeMesh && !NO_SHADOW_CAST_MATS.has(matName);
+    mesh.receiveShadow = !mobileLite && !isOriginalTreeMesh;
+    mesh.castShadow = !mobileLite && !isOriginalTreeMesh && !NO_SHADOW_CAST_MATS.has(matName);
     if (isOriginalTreeMesh) {
       // Replaced visually by organic multi-species instanced trees after spatial rasterization
       mesh.visible = false;
@@ -1769,30 +1816,92 @@ export async function loadExternalSaoPauloMap(
 
     if (mesh.geometry) {
       uniqueGeos.add(mesh.geometry);
-      const uvScale = PBR_UV_SCALE_BY_MAT[matName];
-      if (uvScale && !isOriginalTreeMesh) {
-        ensureWorldBoxUvsForMesh(mesh, uvScale, geoUseCounts, uniqueGeos);
+      if (!mobileLite) {
+        const uvScale = PBR_UV_SCALE_BY_MAT[matName];
+        if (uvScale && !isOriginalTreeMesh) {
+          ensureWorldBoxUvsForMesh(mesh, uvScale, geoUseCounts, uniqueGeos);
+        }
       }
     }
 
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (!m || uniqueMats.has(m)) continue;
-      uniqueMats.add(m);
-      if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-        const std = m as THREE.MeshStandardMaterial;
+    if (mobileLite) {
+      const convertToMobileLambert = (srcMat: THREE.Material): THREE.Material => {
+        const existing = mobileMatMap.get(srcMat);
+        if (existing) return existing;
+        const std = srcMat as THREE.MeshStandardMaterial;
         const mName = std.name || '';
-        if (mName === 'Asphalt' || mName === 'Asphalt patch, darker') {
-          std.map = asphaltPbr.map;
-          std.normalMap = asphaltPbr.normalMap;
-          std.normalScale.set(0.9, 0.9);
-          std.roughnessMap = asphaltPbr.roughnessMap;
-          std.aoMap = asphaltPbr.aoMap;
-          std.aoMapIntensity = 0.82;
-          std.roughness = 0.92;
-          std.metalness = 0.0;
-          std.envMapIntensity = 0.48;
-          std.needsUpdate = true;
+        const col = std.color ? std.color.clone() : new THREE.Color(0xc8c4bc);
+        if (mName === 'Asphalt' || mName === 'Asphalt patch, darker') col.setHex(0x2d3036);
+        else if (mName.startsWith('Paving slabs') || mName.startsWith('Concrete')) col.setHex(0xbcb6aa);
+        else if (mName === 'Kerbs, granite' || mName === 'Gutter, concrete') col.setHex(0x8e8d87);
+        else if (mName === 'Grass') col.setHex(0x4c723c);
+        else if (mName === 'House walls, pale grey') col.setHex(0xe0dbd0);
+        else if (mName.startsWith('Brick')) col.setHex(0x8c5540);
+        else if (mName === 'Roof tiles, terracotta') col.setHex(0xa8503a);
+
+        // Dispose heavy PBR maps from GLB material on Mobile Lite
+        std.normalMap?.dispose();
+        std.roughnessMap?.dispose();
+        std.aoMap?.dispose();
+        std.metalnessMap?.dispose();
+
+        const lambert = new THREE.MeshLambertMaterial({
+          name: mName,
+          color: col,
+          map: std.map ?? null,
+          transparent: std.transparent,
+          opacity: std.opacity,
+          side: std.side,
+        });
+        std.dispose();
+        mobileMatMap.set(srcMat, lambert);
+        uniqueMats.add(lambert);
+        if (
+          (mName === 'Window glass' || mName === 'Shop glazing (alpha-blended)') &&
+          !glbGlassMats.includes(lambert as unknown as THREE.MeshStandardMaterial)
+        ) {
+          glbGlassMats.push(lambert as unknown as THREE.MeshStandardMaterial);
+        } else if (
+          mName === 'Street light lens, lit' &&
+          !glbStreetLensMats.includes(lambert as unknown as THREE.MeshStandardMaterial)
+        ) {
+          glbStreetLensMats.push(lambert as unknown as THREE.MeshStandardMaterial);
+        }
+        return lambert;
+      };
+
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map(convertToMobileLambert);
+      } else if (mesh.material) {
+        mesh.material = convertToMobileLambert(mesh.material);
+      }
+    } else if (
+      asphaltPbr &&
+      sidewalkPbr &&
+      kerbPbr &&
+      brickPbr &&
+      soilPbr &&
+      roofTilePbr &&
+      archPbr
+    ) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || uniqueMats.has(m)) continue;
+        uniqueMats.add(m);
+        if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = m as THREE.MeshStandardMaterial;
+          const mName = std.name || '';
+          if (mName === 'Asphalt' || mName === 'Asphalt patch, darker') {
+            std.map = asphaltPbr.map;
+            std.normalMap = asphaltPbr.normalMap;
+            std.normalScale.set(0.9, 0.9);
+            std.roughnessMap = asphaltPbr.roughnessMap;
+            std.aoMap = asphaltPbr.aoMap;
+            std.aoMapIntensity = 0.82;
+            std.roughness = 0.92;
+            std.metalness = 0.0;
+            std.envMapIntensity = 0.48;
+            std.needsUpdate = true;
         } else if (
           mName === 'Paving slabs, light' ||
           mName === 'Paving slabs, mid' ||
@@ -1972,6 +2081,7 @@ float gsNoise(vec2 p) {
           std.map.anisotropy = aniso;
           std.map.needsUpdate = true;
         }
+      }
       }
     }
 
@@ -2289,11 +2399,7 @@ float gsNoise(vec2 p) {
       minZ: minZ + 1.0,
       maxZ: maxZ - 1.0,
     },
-    groundHeightAt: (x: number, z: number): number => {
-      const gx = Math.max(0, Math.min(cols - 1, Math.floor((x - minX) / cellSize)));
-      const gz = Math.max(0, Math.min(rows - 1, Math.floor((z - minZ) / cellSize)));
-      return groundY[gz * cols + gx];
-    },
+    groundHeightAt: createSpatialGroundHeightLookup(groundY, minX, minZ, cellSize, cols, rows),
   };
 
   // Spawn on the wide sunlit central park sidewalk facing South-East toward houses, parked cars, and avenue
@@ -2332,17 +2438,6 @@ float gsNoise(vec2 p) {
     surfaceGrid: radarGround,
     tileCount: tileCenters.size,
     meshCount,
-    dispose: () => {
-      uniqueGeos.forEach((g) => g.dispose());
-      uniqueMats.forEach((m) => {
-        const std = m as THREE.MeshStandardMaterial;
-        if (std.map && !sharedPbrTexSet.has(std.map)) std.map.dispose();
-        if (std.normalMap && !sharedPbrTexSet.has(std.normalMap)) std.normalMap.dispose();
-        if (std.roughnessMap && !sharedPbrTexSet.has(std.roughnessMap)) std.roughnessMap.dispose();
-        if (std.aoMap && !sharedPbrTexSet.has(std.aoMap)) std.aoMap.dispose();
-        if (std.metalnessMap && !sharedPbrTexSet.has(std.metalnessMap)) std.metalnessMap.dispose();
-        m.dispose();
-      });
-    },
+    dispose: createExternalMapDisposer(uniqueGeos, uniqueMats, sharedPbrTexSet),
   };
 }

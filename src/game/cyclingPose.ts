@@ -432,3 +432,136 @@ export function applyCyclingPose(
 
   actorRoot.updateMatrixWorld(true);
 }
+
+const _seatAnkleL = new THREE.Vector3();
+const _seatAnkleR = new THREE.Vector3();
+const _seatLapL = new THREE.Vector3();
+const _seatLapR = new THREE.Vector3();
+
+/**
+ * Applies a calm seated pose (legs bent 90 deg at knees, feet planted flat, hands resting on lap)
+ * using the exact bone lengths and coordinate conventions of the missionary/companion rig.
+ */
+export function applySeatedPose(
+  rig: CyclingBoneRig,
+  actorRoot: THREE.Object3D,
+  seatHeight = 0.46,
+  elapsed = 0
+): void {
+  actorRoot.updateMatrixWorld(true);
+  actorRoot.getWorldQuaternion(_rootInvQuat).invert();
+
+  const breathe = Math.sin(elapsed * 1.45) * 0.008;
+
+  if (rig.hips) {
+    rig.hips.position.set(0, seatHeight + 0.04, -0.02);
+    rig.hips.rotation.set(-0.08, 0, 0);
+  }
+
+  if (rig.spine) rig.spine.rotation.set(0.03 + breathe * 0.5, 0, 0);
+  if (rig.spine1) rig.spine1.rotation.set(0.02 + breathe * 0.8, 0, 0);
+  if (rig.spine2) rig.spine2.rotation.set(-0.01 + breathe, 0, 0);
+
+  if (rig.leftShoulder) {
+    rig.leftShoulder.quaternion.copy(rig.leftShoulderBindQuat);
+    rig.leftShoulder.rotateZ(0.06);
+  }
+  if (rig.rightShoulder) {
+    rig.rightShoulder.quaternion.copy(rig.rightShoulderBindQuat);
+    rig.rightShoulder.rotateZ(-0.06);
+  }
+
+  actorRoot.updateMatrixWorld(true);
+
+  const solveSeatedLeg = (
+    side: 1 | -1,
+    upLeg: THREE.Object3D | null,
+    leg: THREE.Object3D | null,
+    foot: THREE.Object3D | null,
+    toe: THREE.Object3D | null,
+    ankleTarget: THREE.Vector3
+  ) => {
+    if (!upLeg || !leg) return;
+    upLeg.getWorldPosition(_jointOrigin);
+    actorRoot.worldToLocal(_jointOrigin);
+
+    _poleVec.set(side * 0.08, 0.25, 1.0).normalize();
+    computeTwoBoneJoint(_jointOrigin, ankleTarget, _poleVec, rig.thighLen, rig.shinLen, _midJoint);
+
+    _axY.subVectors(_midJoint, _jointOrigin).normalize();
+    _axX.crossVectors(_axY, _poleVec);
+    if (_axX.lengthSq() < 1e-6) _axX.set(-1, 0, 0);
+    _axX.normalize();
+    _axZ.crossVectors(_axX, _axY).normalize();
+    setBoneRotationFromActorBasis(upLeg, _axX, _axY, _axZ);
+
+    _axY.subVectors(ankleTarget, _midJoint).normalize();
+    _axX.crossVectors(_axY, _poleVec);
+    if (_axX.lengthSq() < 1e-6) _axX.set(-1, 0, 0);
+    _axX.normalize();
+    _axZ.crossVectors(_axX, _axY).normalize();
+    setBoneRotationFromActorBasis(leg, _axX, _axY, _axZ);
+
+    if (foot) {
+      _axY.set(0, -0.35, 0.93).normalize();
+      _axX.set(-1, 0, 0);
+      _axZ.crossVectors(_axX, _axY).normalize();
+      setBoneRotationFromActorBasis(foot, _axX, _axY, _axZ);
+    }
+    if (toe) {
+      toe.rotation.set(0.28, 0, 0);
+    }
+  };
+
+  _seatAnkleL.set(0.115, 0.065, 0.42);
+  _seatAnkleR.set(-0.115, 0.065, 0.42);
+  solveSeatedLeg(1, rig.leftUpLeg, rig.leftLeg, rig.leftFoot, rig.leftToe, _seatAnkleL);
+  solveSeatedLeg(-1, rig.rightUpLeg, rig.rightLeg, rig.rightFoot, rig.rightToe, _seatAnkleR);
+
+  const solveSeatedArm = (
+    side: 1 | -1,
+    arm: THREE.Object3D | null,
+    foreArm: THREE.Object3D | null,
+    hand: THREE.Object3D | null,
+    fingers: THREE.Object3D[],
+    lapTarget: THREE.Vector3
+  ) => {
+    if (!arm || !foreArm) return;
+    arm.getWorldPosition(_jointOrigin);
+    actorRoot.worldToLocal(_jointOrigin);
+
+    _poleVec.set(side * 0.48, -0.52, -1.0).normalize();
+    computeTwoBoneJoint(_jointOrigin, lapTarget, _poleVec, rig.upperArmLen, rig.foreArmLen, _midJoint);
+
+    _axY.subVectors(_midJoint, _jointOrigin).normalize();
+    _bendNormal.copy(_poleVec).addScaledVector(_axY, -_poleVec.dot(_axY));
+    if (_bendNormal.lengthSq() < 1e-6) _bendNormal.set(0, -0.5, -0.86);
+    _bendNormal.normalize();
+    _axX.copy(_bendNormal).multiplyScalar(side === 1 ? 1 : -1);
+    _axZ.crossVectors(_axX, _axY).normalize();
+    setBoneRotationFromActorBasis(arm, _axX, _axY, _axZ);
+
+    _axY.subVectors(lapTarget, _midJoint).normalize();
+    _bendNormal.copy(_poleVec).addScaledVector(_axY, -_poleVec.dot(_axY));
+    if (_bendNormal.lengthSq() < 1e-6) _bendNormal.set(0, -0.5, -0.86);
+    _bendNormal.normalize();
+    _axX.copy(_bendNormal).multiplyScalar(side === 1 ? 1 : -1);
+    _axZ.crossVectors(_axX, _axY).normalize();
+    setBoneRotationFromActorBasis(foreArm, _axX, _axY, _axZ);
+
+    if (hand) {
+      hand.rotation.set(0, 0, side * -0.15);
+    }
+    for (let i = 0; i < fingers.length; i++) {
+      fingers[i].rotation.set(0.32, 0, 0);
+    }
+  };
+
+  _seatLapL.set(0.11, seatHeight + 0.08, 0.25);
+  _seatLapR.set(-0.11, seatHeight + 0.08, 0.25);
+  solveSeatedArm(1, rig.leftArm, rig.leftForeArm, rig.leftHand, rig.leftFingers, _seatLapL);
+  solveSeatedArm(-1, rig.rightArm, rig.rightForeArm, rig.rightHand, rig.rightFingers, _seatLapR);
+
+  actorRoot.updateMatrixWorld(true);
+}
+

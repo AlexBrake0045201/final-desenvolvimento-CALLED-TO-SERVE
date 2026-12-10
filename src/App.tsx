@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Armchair,
+  Award,
+  Bell,
   Bike,
-  BookOpen,
+  CalendarPlus,
   Camera,
   ChevronDown,
   ChevronUp,
+  Church,
   Clock,
   DoorOpen,
+  Droplets,
   Home,
   Map as MapIcon,
   Maximize2,
@@ -15,6 +20,7 @@ import {
   Minimize2,
   Monitor,
   MousePointerClick,
+  Navigation,
   Play,
   Smartphone,
   Sparkles,
@@ -23,21 +29,30 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { AreaBookModal } from './components/AreaBookModal';
 import { FullMapModal } from './components/FullMapModal';
+import { LessonUI } from './components/LessonUI';
+import { MentalPrayerButton } from './components/MentalPrayerButton';
 import { Minimap } from './components/Minimap';
+import { PhoneAppId, PhonePushNotification, PhoneUI } from './components/PhoneUI';
 import { PhotoModeHud } from './components/PhotoModeHud';
 import { PedestrianDialogueModal } from './components/PedestrianDialogueModal';
 import { TouchControls } from './components/TouchControls';
-import { WeeklyPlannerModal } from './components/WeeklyPlannerModal';
-import { DayPeriod } from './game/calendar';
+import { DayPeriod, getGameCalendarState, subscribeCalendar } from './game/calendar';
 import {
   BikeUiState,
   CalledToServeEngine,
+  InteriorLessonContext,
   PhotoCaptureResult,
   PhotoModeUiState,
   PlatformMode,
+  PrayerUiState,
 } from './game/engine';
+import {
+  adoptFreeHouseForNpc,
+  clearActiveGpsTarget,
+  releaseHouse,
+  setActiveGpsTarget,
+} from './game/housePool';
 import {
   DailyMissionProgress,
   DialogueChoiceAction,
@@ -48,15 +63,33 @@ import {
   PedestrianEncounterSession,
 } from './game/pedestrianSystem';
 import {
-  adjustMissionaryAttribute,
+  formatAppointmentTimeLabel,
+  getAppointments,
+  getDueBaptismAppointments,
+  postponeBaptismAppointment,
+  ResolvedAppointment,
+  scheduleAutoReturnVisit,
+  subscribePlanner,
+} from './game/planner';
+import {
   adjustSpiritLevel,
   getRpgState,
   MissionaryRpgState,
+  recordBaptismSuccess,
   registrarContatoECompromisso,
+  resetAllMissionProgress,
   subscribeRpgState,
   upsertAreaBookContact,
 } from './game/rpgState';
-import { CameraPerspective, DayPhaseId, MinimapSnapshot, WorldColliders } from './game/types';
+import {
+  CameraPerspective,
+  DayPhaseId,
+  DoorTarget,
+  MinimapSnapshot,
+  SceneMode,
+  WorldColliders,
+} from './game/types';
+import { useIsMobile } from './hooks/useIsMobile';
 
 function cameraModeLabel(mode: CameraPerspective): string {
   if (mode === 'firstPerson') return '1ª Pessoa';
@@ -141,27 +174,31 @@ const INITIAL_SNAPSHOT: MinimapSnapshot = {
 };
 
 export default function App() {
+  const isMobile = useIsMobile();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CalledToServeEngine | null>(null);
 
   const recommendedPlatform = useMemo<PlatformMode>(
-    () => (detectTouchDeviceHint() ? 'mobile' : 'pc'),
-    []
+    () => (isMobile || detectTouchDeviceHint() ? 'mobile' : 'pc'),
+    [isMobile]
   );
 
   const [loadProgress, setLoadProgress] = useState(0);
   const [isReady, setIsReady] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isTitleScreen, setIsTitleScreen] = useState(true);
-  const [platformMode, setPlatformMode] = useState<PlatformMode>('pc');
+  const [platformMode, setPlatformMode] = useState<PlatformMode>(() =>
+    isMobile ? 'mobile' : 'pc'
+  );
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPointerLocked, setIsPointerLocked] = useState(false);
   const [pointerLockBlocked, setPointerLockBlocked] = useState(false);
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
   const [isMapOpen, setIsMapOpen] = useState(false);
-  const [isPlannerOpen, setIsPlannerOpen] = useState(false);
-  const [isAreaBookOpen, setIsAreaBookOpen] = useState(false);
+  const [isPhoneOpen, setIsPhoneOpen] = useState(false);
+  const [phoneInitialApp, setPhoneInitialApp] = useState<PhoneAppId>('home');
+  const [pushNotification, setPushNotification] = useState<PhonePushNotification | null>(null);
   const [rpgState, setRpgState] = useState<MissionaryRpgState>(() => getRpgState());
   const [doorEncounter, setDoorEncounter] = useState<DoorEncounterSession | null>(null);
   const [pedestrianEncounter, setPedestrianEncounter] =
@@ -191,8 +228,31 @@ export default function App() {
     reticleTarget: null,
     nearDoorAddress: null,
     nearDoorIsHome: false,
+    nearDoorIsChapel: false,
+    nearDoorIsGpsTarget: false,
     nearPedestrianName: null,
+    sceneMode: 'outdoor',
+    nearChairsToSit: false,
   });
+  const [fadeAlpha, setFadeAlpha] = useState(0);
+  const [sceneMode, setSceneMode] = useState<SceneMode>('outdoor');
+  const [activeLessonCtx, setActiveLessonCtx] = useState<InteriorLessonContext | null>(null);
+  const [baptismCeremonyCtx, setBaptismCeremonyCtx] = useState<InteriorLessonContext | null>(null);
+  const [baptismCeremonyRecorded, setBaptismCeremonyRecorded] = useState(false);
+  const [chapelDoor, setChapelDoor] = useState<DoorTarget | null>(null);
+  const [chapelModalState, setChapelModalState] = useState<{
+    door: DoorTarget;
+    kind: 'postpone' | 'info';
+    candidateName?: string;
+    testemunho?: number;
+    appointmentId?: string;
+    npcId?: string | null;
+    houseId?: string | null;
+    address?: string;
+  } | null>(null);
+  const [dueBaptisms, setDueBaptisms] = useState<ResolvedAppointment[]>(() =>
+    getDueBaptismAppointments(getGameCalendarState())
+  );
   const [photoUi, setPhotoUi] = useState<PhotoModeUiState>({
     active: false,
     altitude: 0,
@@ -200,6 +260,14 @@ export default function App() {
     currentSpeed: 0,
     isBoosting: false,
   });
+  const [prayerUi, setPrayerUi] = useState<PrayerUiState>({
+    isPraying: false,
+    prayerProgress: 0,
+    prayerRemaining: 0,
+    prayerCooldown: 0,
+    isMovingBonus: false,
+  });
+  const [spiritPulse, setSpiritPulse] = useState<'up' | 'down' | null>(null);
   const [photoHudHidden, setPhotoHudHidden] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<PhotoCaptureResult | null>(null);
@@ -209,55 +277,180 @@ export default function App() {
   const flashTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const pushTimerRef = useRef<number | null>(null);
+  const spiritPulseTimerRef = useRef<number | null>(null);
+  const prevSpiritLevelRef = useRef<number>(getRpgState().spiritLevel);
   const prevCameraModeRef = useRef<CameraPerspective>('ots');
 
   useEffect(() => {
-    setRpgState(getRpgState());
-    return subscribeRpgState(setRpgState);
+    const initial = getRpgState();
+    setRpgState(initial);
+    prevSpiritLevelRef.current = initial.spiritLevel;
+    return subscribeRpgState((next) => {
+      setRpgState(next);
+      const diff = next.spiritLevel - prevSpiritLevelRef.current;
+      if (Math.abs(diff) >= 0.4) {
+        prevSpiritLevelRef.current = next.spiritLevel;
+        setSpiritPulse(diff > 0 ? 'up' : 'down');
+        if (spiritPulseTimerRef.current !== null) {
+          window.clearTimeout(spiritPulseTimerRef.current);
+        }
+        spiritPulseTimerRef.current = window.setTimeout(() => {
+          setSpiritPulse(null);
+          spiritPulseTimerRef.current = null;
+        }, 550);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const refreshDue = () => {
+      setDueBaptisms(getDueBaptismAppointments(getGameCalendarState()));
+    };
+    refreshDue();
+    const unsubCal = subscribeCalendar(refreshDue);
+    const unsubPlan = subscribePlanner(refreshDue);
+    return () => {
+      unsubCal();
+      unsubPlan();
+    };
   }, []);
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new CalledToServeEngine(container, {
-      onLoadProgress: (pct) => setLoadProgress(pct),
-      onReady: (worldColliders) => {
-        setColliders(worldColliders);
-        setIsReady(true);
-      },
-      onError: (msg) => setErrorMsg(msg),
-      onPointerLockChange: (locked) => {
-        setIsPointerLocked(locked);
-        if (locked) setPointerLockBlocked(false);
-      },
-      onPointerLockUnavailable: () => setPointerLockBlocked(true),
-      onFrameHud: (snap) => setSnapshot(snap),
-      onBikeUiChange: (nextBikeUi) => setBikeUi(nextBikeUi),
-      onPhotoModeChange: (nextPhotoUi) => setPhotoUi(nextPhotoUi),
-      onDoorEncounter: (session, progress) => {
-        setDoorEncounter(session ? { ...session } : null);
-        setDailyProgress(progress);
-        if (session && document.pointerLockElement) {
-          try {
-            document.exitPointerLock?.();
-          } catch {
-            // Ignore pointer lock exit errors
+    const engine = new CalledToServeEngine(
+      container,
+      {
+        onLoadProgress: (pct) => setLoadProgress(pct),
+        onReady: (worldColliders) => {
+          setColliders(worldColliders);
+          setChapelDoor(engine.getChapelDoorTarget());
+          setIsReady(true);
+        },
+        onError: (msg) => setErrorMsg(msg),
+        onPointerLockChange: (locked) => {
+          setIsPointerLocked(locked);
+          if (locked) setPointerLockBlocked(false);
+        },
+        onPointerLockUnavailable: () => setPointerLockBlocked(true),
+        onFrameHud: (snap) => setSnapshot(snap),
+        onBikeUiChange: (nextBikeUi) => setBikeUi(nextBikeUi),
+        onPhotoModeChange: (nextPhotoUi) => setPhotoUi(nextPhotoUi),
+        onPrayerUiChange: (nextPrayerUi) => setPrayerUi(nextPrayerUi),
+        onFadeAlphaChange: (alpha) => setFadeAlpha(alpha),
+        onSceneModeChange: (mode) => {
+          setSceneMode(mode);
+          if (mode === 'outdoor') {
+            setActiveLessonCtx(null);
+            setBaptismCeremonyCtx(null);
+            setBaptismCeremonyRecorded(false);
           }
-        }
-      },
-      onDailyProgressChange: (progress) => setDailyProgress(progress),
-      onPedestrianEncounter: (session) => {
-        setPedestrianEncounter(session ? { ...session } : null);
-        if (session && document.pointerLockElement) {
-          try {
-            document.exitPointerLock?.();
-          } catch {
-            // Ignore pointer lock exit errors
+        },
+        onLessonTriggered: (ctx) => {
+          setIsPhoneOpen(false);
+          setIsMapOpen(false);
+          setActiveLessonCtx(ctx);
+          if (document.pointerLockElement) {
+            try {
+              document.exitPointerLock?.();
+            } catch {
+              // Ignore pointer lock exit errors
+            }
           }
-        }
+        },
+        onChapelEncounter: (door) => {
+          setIsPhoneOpen(false);
+          setIsMapOpen(false);
+          if (document.pointerLockElement) {
+            try {
+              document.exitPointerLock?.();
+            } catch {
+              // Ignore pointer lock exit errors
+            }
+          }
+
+          const cal = getGameCalendarState();
+          const currentRpg = getRpgState();
+          const dueList = getDueBaptismAppointments(cal);
+          const scheduledBaptisms = getAppointments().filter(
+            (a) => a.appointmentType === 'baptism' && a.status === 'agendado'
+          );
+          const candidateAppt = dueList[0] ?? scheduledBaptisms[0] ?? null;
+          const scheduledContact =
+            (candidateAppt
+              ? currentRpg.livroDeArea.find(
+                  (c) =>
+                    !c.baptized &&
+                    ((candidateAppt.npcId && c.id === candidateAppt.npcId) ||
+                      c.name.toLowerCase() === candidateAppt.personName.toLowerCase())
+                )
+              : undefined) ??
+            currentRpg.livroDeArea.find((c) => c.baptismScheduled && !c.baptized);
+
+          if (candidateAppt || scheduledContact) {
+            const candidateName =
+              scheduledContact?.name ?? candidateAppt?.personName ?? 'Pesquisador';
+            const testemunho = Math.round(scheduledContact?.npcProfile?.testemunhoCristo ?? 0);
+            const npcId = scheduledContact?.id ?? candidateAppt?.npcId ?? null;
+            const address = scheduledContact?.address ?? door.address;
+
+            if (testemunho >= 80) {
+              engine.enterBaptismRoom({
+                door,
+                npcId,
+                personName: candidateName,
+                address,
+              });
+            } else {
+              setChapelModalState({
+                door,
+                kind: 'postpone',
+                candidateName,
+                testemunho,
+                appointmentId: candidateAppt?.id,
+                npcId,
+                houseId: scheduledContact?.casaId ?? null,
+                address,
+              });
+            }
+          } else {
+            setChapelModalState({ door, kind: 'info' });
+          }
+        },
+        onBaptismSceneReady: (ctx) => {
+          setBaptismCeremonyRecorded(false);
+          setBaptismCeremonyCtx(ctx);
+        },
+        onDoorEncounter: (session, progress) => {
+          setDoorEncounter(session ? { ...session } : null);
+          setDailyProgress(progress);
+          if (session && document.pointerLockElement) {
+            try {
+              document.exitPointerLock?.();
+            } catch {
+              // Ignore pointer lock exit errors
+            }
+          }
+        },
+        onDoorEntryTriggered: (door) => {
+          showToast(`Chegou em ${door.address}`);
+        },
+        onDailyProgressChange: (progress) => setDailyProgress(progress),
+        onPedestrianEncounter: (session) => {
+          setPedestrianEncounter(session ? { ...session } : null);
+          if (session && document.pointerLockElement) {
+            try {
+              document.exitPointerLock?.();
+            } catch {
+              // Ignore pointer lock exit errors
+            }
+          }
+        },
       },
-    });
+      isMobile
+    );
 
     engineRef.current = engine;
     engine.start().catch((err) => {
@@ -271,10 +464,12 @@ export default function App() {
       if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (pushTimerRef.current !== null) window.clearTimeout(pushTimerRef.current);
+      if (spiritPulseTimerRef.current !== null) window.clearTimeout(spiritPulseTimerRef.current);
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [isMobile]);
 
   const showToast = useCallback((message: string, enableDialogueDof = false) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
@@ -285,6 +480,19 @@ export default function App() {
       setDialogueFocus(false);
       toastTimerRef.current = null;
     }, 2400);
+  }, []);
+
+  const triggerPhonePush = useCallback((title: string, body: string) => {
+    if (pushTimerRef.current !== null) window.clearTimeout(pushTimerRef.current);
+    setPushNotification({
+      id: `push_${Date.now()}`,
+      title,
+      body,
+    });
+    pushTimerRef.current = window.setTimeout(() => {
+      setPushNotification(null);
+      pushTimerRef.current = null;
+    }, 4000);
   }, []);
 
   useEffect(() => {
@@ -324,8 +532,7 @@ export default function App() {
     setPlatformMode(mode);
     setIsMenuOpen(false);
     setIsMapOpen(false);
-    setIsPlannerOpen(false);
-    setIsAreaBookOpen(false);
+    setIsPhoneOpen(false);
     setDoorEncounter(null);
     setPedestrianEncounter(null);
     setIsTitleScreen(false);
@@ -350,8 +557,7 @@ export default function App() {
   const handleReturnToTitle = useCallback(() => {
     setIsMenuOpen(false);
     setIsMapOpen(false);
-    setIsPlannerOpen(false);
-    setIsAreaBookOpen(false);
+    setIsPhoneOpen(false);
     setDoorEncounter(null);
     setPedestrianEncounter(null);
     setDaySpeed(1);
@@ -391,54 +597,67 @@ export default function App() {
     engineRef.current?.setInputPaused(
       isTitleScreen ||
         isMenuOpen ||
-        isPlannerOpen ||
         isMapOpen ||
-        isAreaBookOpen ||
-        Boolean(doorEncounter)
+        Boolean(doorEncounter) ||
+        Boolean(activeLessonCtx) ||
+        Boolean(baptismCeremonyCtx) ||
+        Boolean(chapelModalState)
     );
   }, [
     isTitleScreen,
     isMenuOpen,
-    isPlannerOpen,
     isMapOpen,
-    isAreaBookOpen,
     doorEncounter,
+    activeLessonCtx,
+    baptismCeremonyCtx,
+    chapelModalState,
   ]);
 
   useEffect(() => {
     engineRef.current?.setDialogueFocusActive(
-      dialogueFocus ||
-        isPlannerOpen ||
-        isAreaBookOpen ||
-        Boolean(doorEncounter) ||
-        Boolean(pedestrianEncounter)
+      dialogueFocus || Boolean(doorEncounter) || Boolean(pedestrianEncounter)
     );
-  }, [dialogueFocus, isPlannerOpen, isAreaBookOpen, doorEncounter, pedestrianEncounter]);
+  }, [dialogueFocus, doorEncounter, pedestrianEncounter]);
 
-  const handleToggleAreaBook = useCallback(() => {
-    if (!isReady || errorMsg || isTitleScreen || doorEncounter || pedestrianEncounter) return;
-    setIsMenuOpen(false);
-    setIsMapOpen(false);
-    setIsPlannerOpen(false);
-    setIsAreaBookOpen((prev) => {
-      const next = !prev;
-      engineRef.current?.playNotebookAudio(next ? 'open' : 'close');
-      if (next && document.pointerLockElement) {
-        try {
-          document.exitPointerLock?.();
-        } catch {
-          // Ignore pointer lock exit errors
+  const handleTogglePhone = useCallback(
+    (app?: PhoneAppId) => {
+      if (!isReady || errorMsg || isTitleScreen || doorEncounter || pedestrianEncounter) return;
+      setIsMenuOpen(false);
+      setIsMapOpen(false);
+      if (app) {
+        setPhoneInitialApp(app);
+        setIsPhoneOpen(true);
+        if (document.pointerLockElement) {
+          try {
+            document.exitPointerLock?.();
+          } catch {
+            // Ignore pointer lock exit errors
+          }
         }
+        return;
       }
-      return next;
-    });
-  }, [isReady, errorMsg, isTitleScreen, doorEncounter, pedestrianEncounter]);
+      setIsPhoneOpen((prev) => {
+        const next = !prev;
+        if (next) {
+          setPhoneInitialApp('home');
+          if (document.pointerLockElement) {
+            try {
+              document.exitPointerLock?.();
+            } catch {
+              // Ignore pointer lock exit errors
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [isReady, errorMsg, isTitleScreen, doorEncounter, pedestrianEncounter]
+  );
 
   const handleToggleMap = useCallback(() => {
     if (!isReady || errorMsg || isTitleScreen) return;
     setIsMenuOpen(false);
-    setIsPlannerOpen(false);
-    setIsAreaBookOpen(false);
+    setIsPhoneOpen(false);
     setIsMapOpen((prev) => {
       const next = !prev;
       if (next && document.pointerLockElement) {
@@ -452,39 +671,13 @@ export default function App() {
     });
   }, [isReady, errorMsg, isTitleScreen]);
 
-  const handleTogglePlanner = useCallback(() => {
-    if (!isReady || errorMsg || isTitleScreen || bikeUi.isTransitioning) return;
-    setIsMenuOpen(false);
-    setIsMapOpen(false);
-    setIsAreaBookOpen(false);
-    setIsPlannerOpen((prev) => {
-      const next = !prev;
-      engineRef.current?.playNotebookAudio(next ? 'open' : 'close');
-      return next;
-    });
-  }, [isReady, errorMsg, isTitleScreen, bikeUi.isTransitioning]);
-
-  const handleClosePlanner = useCallback(() => {
-    setIsPlannerOpen((prev) => {
-      if (prev) {
-        engineRef.current?.playNotebookAudio('close');
-      }
-      return false;
-    });
-  }, []);
-
-  const handlePlannerAudio = useCallback((kind: 'open' | 'close' | 'flip' | 'write') => {
-    engineRef.current?.playNotebookAudio(kind);
-  }, []);
-
   const handleTogglePhotoMode = useCallback(() => {
     if (!isReady || errorMsg || isTitleScreen || bikeUi.isTransitioning || !engineRef.current) {
       return;
     }
     setIsMenuOpen(false);
     setIsMapOpen(false);
-    setIsPlannerOpen(false);
-    setIsAreaBookOpen(false);
+    setIsPhoneOpen(false);
     engineRef.current.setInputPaused(false);
     const nextActive = engineRef.current.togglePhotoMode();
     if (nextActive) {
@@ -515,29 +708,37 @@ export default function App() {
   const handleSelectDialogueChoice = useCallback(
     (choiceId: DialogueChoiceAction) => {
       const currentSession = doorEncounter;
-      engineRef.current?.selectDialogueChoice(choiceId);
+      const updatedSession = engineRef.current?.selectDialogueChoice(choiceId) ?? null;
 
       if (currentSession && !currentSession.isHome && choiceId !== 'polite_farewell') {
-        const bondGain = choiceId === 'offer_service' || choiceId === 'complete_return_visit' ? 22 : 16;
+        const activeSession = updatedSession ?? currentSession;
+        const bondGain =
+          choiceId === 'offer_service' || choiceId === 'complete_return_visit'
+            ? 22
+            : choiceId === 'invite_sunday'
+              ? activeSession.inviteSucceeded
+                ? 20
+                : 4
+              : 16;
         upsertAreaBookContact({
           id: currentSession.door.id,
           name: currentSession.residentName,
           address: currentSession.door.address,
-          statusLabel: currentSession.archetypeLabel,
+          statusLabel: activeSession.archetypeLabel,
           notes:
             choiceId === 'offer_service'
               ? 'Serviço cristão prestado na visita ao lar.'
               : choiceId === 'invite_sunday'
-                ? 'Convidado para a reunião dominical na capela.'
+                ? activeSession.inviteSucceeded
+                  ? 'Aceitou o convite para a reunião dominical na capela.'
+                  : 'Convite dominical recusado no momento.'
                 : 'Mensagem do evangelho compartilhada no portão.',
           bond: Math.min(100, currentSession.bond + bondGain),
+          npcProfile: activeSession.npcProfile,
           savedAtISO: dailyProgress.dateISO || new Date().toISOString().slice(0, 10),
         });
-        adjustSpiritLevel(3);
-        if (choiceId === 'share_scripture') {
-          adjustMissionaryAttribute('elder1', 'conhecimento', 1);
-        } else if (choiceId === 'offer_service') {
-          adjustMissionaryAttribute('elder1', 'caridade', 1);
+        if (choiceId !== 'invite_sunday') {
+          adjustSpiritLevel(3);
         }
       }
     },
@@ -556,6 +757,7 @@ export default function App() {
           statusLabel: 'Visita de retorno agendada',
           notes: `Retorno combinado (${dayOffset === 0 ? 'Hoje · Tarde' : period === 'manha' ? 'Amanhã · Manhã' : 'Amanhã · Tarde'}).`,
           bond: Math.min(100, currentSession.bond + 12),
+          npcProfile: currentSession.npcProfile,
           savedAtISO: dailyProgress.dateISO || new Date().toISOString().slice(0, 10),
         });
         adjustSpiritLevel(2);
@@ -581,62 +783,147 @@ export default function App() {
   const handleConfirmPedestrianVisit = useCallback(() => {
     const completed = engineRef.current?.confirmPedestrianVisit();
     if (!completed) return;
-    registrarContatoECompromisso({
-      contact: {
-        id: completed.id,
-        name: completed.name,
-        address: 'Contato na rua · Vila Mariana',
-        statusLabel: 'Lição 1 Pendente',
-        necessidadeDescoberta: completed.necessidadeDescoberta
-          ? completed.necessidadeOculta
+    if (completed.attemptOutcome === 'accepted') {
+      const adoptedHouse = adoptFreeHouseForNpc(completed.id, completed.name);
+      const houseAddress = adoptedHouse?.endereco ?? 'Vila Mariana';
+      const appt = registrarContatoECompromisso({
+        contact: {
+          id: completed.id,
+          name: completed.name,
+          address: houseAddress,
+          casaId: adoptedHouse?.id ?? null,
+          statusLabel: 'Lição 1 Pendente',
+          necessidadeDescoberta: completed.necessidadeDescoberta
+            ? completed.necessidadeOculta
+            : null,
+          notes: completed.necessidadeDescoberta
+            ? `Necessidade descoberta: ${completed.necessidadeOculta}. Casa vinculada para visita.`
+            : 'Contato amigável feito na rua. Visita marcada em domicílio.',
+          bond: completed.receptividade,
+          npcProfile: completed.npcProfile,
+          savedAtISO: dailyProgress.dateISO || new Date().toISOString().slice(0, 10),
+        },
+        licaoOuCompromisso: completed.necessidadeDescoberta
+          ? `Lição 1 (${completed.necessidadeOculta})`
+          : 'Lição 1 · Primeira Visita',
+        residenceId: adoptedHouse?.id ?? null,
+        location: adoptedHouse
+          ? {
+              x: adoptedHouse.x,
+              y: adoptedHouse.y,
+              z: adoptedHouse.z,
+              label: adoptedHouse.endereco,
+            }
           : null,
-        notes: completed.necessidadeDescoberta
-          ? `Necessidade descoberta: ${completed.necessidadeOculta}. Contato salvo na rua com status Lição 1 Pendente.`
-          : 'Contato amigável feito na rua. Lição 1 Pendente.',
-        bond: completed.receptividade,
-        savedAtISO: dailyProgress.dateISO || new Date().toISOString().slice(0, 10),
-      },
-      licaoOuCompromisso: completed.necessidadeDescoberta
-        ? `Lição 1 (${completed.necessidadeOculta})`
-        : 'Lição 1 · Primeira Visita',
-    });
-    adjustSpiritLevel(3);
-    if (completed.approachUsed === 'caridade') {
-      adjustMissionaryAttribute('elder1', 'caridade', 1);
-    } else if (completed.approachUsed === 'fe') {
-      adjustMissionaryAttribute('elder1', 'fe', 1);
+      });
+
+      const timeStr = formatAppointmentTimeLabel(appt.period);
+      triggerPhonePush(
+        'Nova visita marcada',
+        `${completed.name} - ${appt.weekdayLabel}, ${timeStr} em ${houseAddress}`
+      );
+      showToast(`${completed.name} aceitou! Visita marcada em ${houseAddress}`);
+    } else {
+      showToast(`${completed.name} não pôde parar desta vez (-10 Espírito)`);
     }
-    showToast(`${completed.name} salvo(a) no Livro de Área e agendado(a) na Agenda Semanal`);
-  }, [dailyProgress.dateISO, showToast]);
+  }, [dailyProgress.dateISO, showToast, triggerPhonePush]);
 
   const handleClosePedestrianEncounter = useCallback(() => {
     engineRef.current?.closePedestrianEncounter();
   }, []);
 
+  const handleTriggerMentalPrayer = useCallback(() => {
+    engineRef.current?.triggerMentalPrayer();
+  }, []);
+
+  const handleCloseLessonAndExit = useCallback(() => {
+    setActiveLessonCtx(null);
+    engineRef.current?.exitInteriorToOutdoor();
+  }, []);
+
+  const handlePostponeBaptism = useCallback(() => {
+    if (!chapelModalState) return;
+    if (chapelModalState.appointmentId) {
+      postponeBaptismAppointment(chapelModalState.appointmentId, 3);
+    }
+    if (chapelModalState.candidateName) {
+      scheduleAutoReturnVisit({
+        personName: chapelModalState.candidateName,
+        npcId: chapelModalState.npcId,
+        residenceId: chapelModalState.houseId,
+        residenceRef: chapelModalState.address || 'Vila Mariana',
+        daysAhead: 2,
+        lessonLabel: 'Preparação para o Batismo (Fortalecer Testemunho)',
+      });
+    }
+    setChapelModalState(null);
+    showToast('Batismo adiado (+3 dias) e visita de preparação remarcada!');
+  }, [chapelModalState, showToast]);
+
+  const handleFinishBaptismCeremony = useCallback(() => {
+    if (baptismCeremonyCtx && !baptismCeremonyRecorded) {
+      const current = getRpgState();
+      const matched = current.livroDeArea.find(
+        (c) =>
+          (baptismCeremonyCtx.npcId && c.id === baptismCeremonyCtx.npcId) ||
+          c.name.toLowerCase() === baptismCeremonyCtx.personName.toLowerCase()
+      );
+      const finalTestemunho = Math.max(80, Math.round(matched?.npcProfile?.testemunhoCristo ?? 85));
+      const casaId = matched?.casaId;
+      recordBaptismSuccess({
+        npcId: matched?.id ?? baptismCeremonyCtx.npcId,
+        personName: baptismCeremonyCtx.personName,
+        address: matched?.address ?? baptismCeremonyCtx.address,
+        finalTestemunho,
+        dateISO: getGameCalendarState().currentDateISO,
+      });
+      if (casaId && casaId !== 'chapel_vila_mariana') {
+        releaseHouse(casaId);
+      }
+      setBaptismCeremonyRecorded(true);
+    }
+    setBaptismCeremonyCtx(null);
+    engineRef.current?.exitInteriorToOutdoor();
+    showToast('Batismo registrado em Pesquisadores → Batizados!');
+  }, [baptismCeremonyCtx, baptismCeremonyRecorded, showToast]);
+
+  const handleResetMission = useCallback(() => {
+    resetAllMissionProgress();
+    engineRef.current?.syncResetWorldState();
+    setActiveLessonCtx(null);
+    setBaptismCeremonyCtx(null);
+    setBaptismCeremonyRecorded(false);
+    setChapelModalState(null);
+    setDoorEncounter(null);
+    setPedestrianEncounter(null);
+    setPushNotification(null);
+    setIsPhoneOpen(false);
+    setIsMapOpen(false);
+    setIsMenuOpen(false);
+    showToast('Novo Jogo iniciado · Progresso da área zerado.');
+  }, [showToast]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target) || isTitleScreen) return;
-      if (e.code === 'Tab' && !e.repeat) {
+      if ((e.code === 'Tab' || e.code === 'KeyP') && !e.repeat) {
         e.preventDefault();
-        handleToggleAreaBook();
+        handleTogglePhone();
       } else if (e.code === 'F6' && !e.repeat) {
         e.preventDefault();
         handleTogglePhotoMode();
       } else if (e.code === 'F12' && !e.repeat) {
         e.preventDefault();
         handleCapturePhoto();
-      } else if (e.code === 'KeyP') {
-        e.preventDefault();
-        handleTogglePlanner();
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         handleToggleMap();
       } else if (e.code === 'Escape') {
-        if (isAreaBookOpen) {
-          setIsAreaBookOpen(false);
+        if (isPhoneOpen) {
+          setIsPhoneOpen(false);
         } else if (isMapOpen) {
           setIsMapOpen(false);
-        } else if (!isPlannerOpen && !doorEncounter && !pedestrianEncounter) {
+        } else if (!doorEncounter && !pedestrianEncounter) {
           setIsMenuOpen((prev) => !prev);
         }
       } else if (e.code === 'KeyH') {
@@ -656,13 +943,11 @@ export default function App() {
   }, [
     doorEncounter,
     handleCapturePhoto,
-    handleToggleAreaBook,
     handleToggleMap,
+    handleTogglePhone,
     handleTogglePhotoMode,
-    handleTogglePlanner,
-    isAreaBookOpen,
     isMapOpen,
-    isPlannerOpen,
+    isPhoneOpen,
     isTitleScreen,
     pedestrianEncounter,
     photoUi.active,
@@ -709,7 +994,13 @@ export default function App() {
     const engine = engineRef.current;
     if (!engine) return;
     const kind = engine.triggerContextInteraction();
-    if (kind === 'bike' || kind === 'house' || kind === 'pedestrian') {
+    if (
+      kind === 'bike' ||
+      kind === 'house' ||
+      kind === 'pedestrian' ||
+      kind === 'chapel' ||
+      kind === 'chair'
+    ) {
       return;
     }
     if (kind === 'companion') {
@@ -717,17 +1008,18 @@ export default function App() {
       engine.playNotebookAudio('flip');
       return;
     }
-    handleTogglePlanner();
-  }, [handleTogglePlanner, showToast]);
+    handleTogglePhone();
+  }, [handleTogglePhone, showToast]);
 
   const showGameHud = isReady && !isTitleScreen && !errorMsg;
   const isModalBlocking =
     isMenuOpen ||
     isMapOpen ||
-    isPlannerOpen ||
-    isAreaBookOpen ||
     Boolean(doorEncounter) ||
-    Boolean(pedestrianEncounter);
+    Boolean(pedestrianEncounter) ||
+    Boolean(activeLessonCtx) ||
+    Boolean(baptismCeremonyCtx) ||
+    Boolean(chapelModalState);
 
   return (
     <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#12161d] select-none touch-none">
@@ -842,19 +1134,44 @@ export default function App() {
 
           <div
             aria-label="Indicador de Espírito e Contatos Salvos"
-            className="flex items-center gap-3.5 rounded-lg border border-white/12 bg-[#12161d]/84 px-3.5 py-2 text-xs shadow-lg"
+            className={`flex items-center gap-3.5 rounded-lg border bg-[#12161d]/84 px-3.5 py-2 text-xs shadow-lg transition-all duration-300 ${
+              spiritPulse === 'up'
+                ? 'border-[#fde7a9]/80 shadow-[0_0_16px_rgba(253,231,169,0.35)] scale-[1.03]'
+                : spiritPulse === 'down'
+                  ? 'border-sky-300/60 shadow-[0_0_14px_rgba(125,211,252,0.28)] scale-[0.99]'
+                  : 'border-white/12'
+            }`}
           >
             <div className="flex items-center gap-2">
-              <Sparkles className="h-3.5 w-3.5 text-[#e8c678]" />
+              <Sparkles
+                className={`h-3.5 w-3.5 transition-transform duration-300 ${
+                  spiritPulse === 'up'
+                    ? 'scale-125 text-[#fde7a9]'
+                    : spiritPulse === 'down'
+                      ? 'scale-95 text-sky-300'
+                      : 'text-[#e8c678]'
+                }`}
+              />
               <span className="text-[#c8c2b6]">Espírito</span>
-              <div className="h-1.5 w-16 overflow-hidden rounded-sm bg-white/12">
+              <div className="h-2 w-24 overflow-hidden rounded-full bg-white/12 ring-1 ring-white/10">
                 <div
-                  className="h-full bg-[#e8c678] transition-all duration-300"
-                  style={{ width: `${rpgState.espirito}%` }}
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, rpgState.spiritLevel))}%`,
+                    background: 'linear-gradient(90deg, #e8c678 0%, #fde7a9 62%, #7dd3fc 100%)',
+                  }}
                 />
               </div>
-              <span className="font-semibold tabular-nums text-[#e8c678]">
-                {rpgState.espirito}%
+              <span
+                className={`font-semibold tabular-nums transition-colors duration-300 ${
+                  spiritPulse === 'up'
+                    ? 'text-[#fde7a9]'
+                    : spiritPulse === 'down'
+                      ? 'text-sky-200'
+                      : 'text-[#e8c678]'
+                }`}
+              >
+                {Math.round(rpgState.spiritLevel)}%
               </span>
             </div>
             <span aria-hidden="true" className="text-white/20">·</span>
@@ -927,26 +1244,19 @@ export default function App() {
             )}
 
             {platformMode === 'mobile' && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleToggleAreaBook}
-                  aria-label="Abrir Livro de Área"
-                  className="pointer-events-auto flex h-11 items-center gap-1.5 rounded-lg bg-[#12161d]/86 hover:bg-[#1b222d] border border-[#e8c678]/35 px-2.5 text-xs font-medium text-[#f4efe4] transition-colors cursor-pointer shadow-lg"
-                >
-                  <Users className="w-4 h-4 text-[#e8c678]" />
-                  <span>Área</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTogglePlanner}
-                  aria-label="Abrir agenda semanal"
-                  className="pointer-events-auto flex h-11 items-center gap-1.5 rounded-lg bg-[#12161d]/86 hover:bg-[#1b222d] border border-white/15 px-2.5 text-xs font-medium text-[#f4efe4] transition-colors cursor-pointer shadow-lg"
-                >
-                  <BookOpen className="w-4 h-4 text-[#e8c678]" />
-                  <span>Agenda</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => handleTogglePhone()}
+                aria-label="Abrir Celular"
+                className={`pointer-events-auto flex h-11 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors cursor-pointer shadow-lg ${
+                  isPhoneOpen
+                    ? 'border-[#e8c678] bg-[#e8c678] text-[#11151b]'
+                    : 'border-[#e8c678]/40 bg-[#12161d]/88 hover:bg-[#1b222d] text-[#f4efe4]'
+                }`}
+              >
+                <Smartphone className={`w-4 h-4 ${isPhoneOpen ? 'text-[#11151b]' : 'text-[#e8c678]'}`} />
+                <span>Celular</span>
+              </button>
             )}
 
             <button
@@ -982,13 +1292,28 @@ export default function App() {
           {platformMode === 'mobile' && (
             <div
               aria-label="Indicador de Espírito e Contatos Salvos"
-              className="pointer-events-none absolute top-16 right-3 z-15 flex items-center gap-2.5 rounded-lg border border-white/12 bg-[#12161d]/84 px-2.5 py-1.5 text-[11px] shadow-lg"
+              className={`pointer-events-none absolute top-16 right-3 z-15 flex items-center gap-2.5 rounded-lg border bg-[#12161d]/84 px-2.5 py-1.5 text-[11px] shadow-lg transition-all duration-300 ${
+                spiritPulse === 'up'
+                  ? 'border-[#fde7a9]/80 scale-[1.03]'
+                  : spiritPulse === 'down'
+                    ? 'border-sky-300/60 scale-[0.99]'
+                    : 'border-white/12'
+              }`}
             >
-              <span className="flex items-center gap-1 text-[#d8d2c5]">
+              <span className="flex items-center gap-1.5 text-[#d8d2c5]">
                 <Sparkles className="h-3 w-3 text-[#e8c678]" />
                 <span>Espírito</span>
+                <span className="inline-block h-1.5 w-12 overflow-hidden rounded-full bg-white/12">
+                  <span
+                    className="block h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, rpgState.spiritLevel))}%`,
+                      background: 'linear-gradient(90deg, #e8c678 0%, #fde7a9 62%, #7dd3fc 100%)',
+                    }}
+                  />
+                </span>
                 <strong className="font-semibold tabular-nums text-[#e8c678]">
-                  {rpgState.espirito}%
+                  {Math.round(rpgState.spiritLevel)}%
                 </strong>
               </span>
               <span aria-hidden="true" className="text-white/20">·</span>
@@ -1036,20 +1361,26 @@ export default function App() {
 
       {/* Mobile GTA-Style Multitouch Controls */}
       {showGameHud &&
-        platformMode === 'mobile' &&
+        (isMobile || platformMode === 'mobile') &&
         !shutterFlash &&
         !pedestrianEncounter &&
-        !doorEncounter && (
+        !doorEncounter &&
+        !activeLessonCtx &&
+        !baptismCeremonyCtx &&
+        !chapelModalState && (
           <TouchControls
             nearBike={bikeUi.nearBike}
             isRidingBike={bikeUi.isRidingBike}
             isTransitioning={bikeUi.isTransitioning}
             nearInteractable={bikeUi.nearInteractable}
             nearDoorIsHome={bikeUi.nearDoorIsHome}
+            sceneMode={sceneMode}
             cameraMode={bikeUi.cameraMode}
             focusZoom={bikeUi.focusZoom}
             photoModeActive={photoUi.active}
             paused={isModalBlocking}
+            prayerUi={prayerUi}
+            spiritLevel={rpgState.spiritLevel}
             onMove={handleTouchMove}
             onCameraDelta={handleTouchCameraDelta}
             onSprintChange={handleTouchSprint}
@@ -1059,6 +1390,7 @@ export default function App() {
             onCycleCamera={handleCycleCamera}
             onFocusZoomChange={handleTouchFocusZoom}
             onDroneVerticalChange={handleTouchDroneVertical}
+            onMentalPrayer={handleTriggerMentalPrayer}
           />
         )}
 
@@ -1067,8 +1399,7 @@ export default function App() {
         platformMode === 'pc' &&
         !photoUi.active &&
         !shutterFlash &&
-        !pedestrianEncounter &&
-        !doorEncounter && (
+        !isModalBlocking && (
         <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center">
           <div className="pointer-events-auto mb-1.5 flex flex-wrap items-center justify-center gap-1.5">
             <button
@@ -1090,21 +1421,16 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={handleToggleAreaBook}
-              aria-label="Abrir Livro de Área"
-              className="flex items-center gap-1.5 rounded-md bg-[#12161d]/88 border border-[#e8c678]/35 px-2.5 py-1 text-[11px] font-medium text-[#f4efe4] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              onClick={() => handleTogglePhone()}
+              aria-label="Abrir Celular"
+              className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isPhoneOpen
+                  ? 'border-[#e8c678] bg-[#e8c678] text-[#11151b]'
+                  : 'border-[#e8c678]/40 bg-[#12161d]/88 text-[#f4efe4] hover:text-white'
+              }`}
             >
-              <Users className="w-3.5 h-3.5 text-[#e8c678]" />
-              <span>Livro de Área (TAB)</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleTogglePlanner}
-              aria-label="Abrir planejamento semanal"
-              className="flex items-center gap-1.5 rounded-md bg-[#12161d]/88 border border-white/12 px-2.5 py-1 text-[11px] font-medium text-[#d8d2c5] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-[#e8c678]" />
-              <span>Agenda (P)</span>
+              <Smartphone className={`w-3.5 h-3.5 ${isPhoneOpen ? 'text-[#11151b]' : 'text-[#e8c678]'}`} />
+              <span>Celular (TAB/P)</span>
             </button>
             <button
               type="button"
@@ -1158,6 +1484,32 @@ export default function App() {
           {!isModalBlocking &&
             !bikeUi.isTransitioning &&
             !bikeUi.isRidingBike &&
+            bikeUi.nearInteractable === 'chapel' && (
+              <div className="pointer-events-none mb-2.5 flex items-center gap-2.5 rounded-lg border border-[#c084fc]/60 bg-[#12161d]/92 px-3.5 py-2 text-xs font-medium text-[#f4efe4] shadow-lg">
+                <span className="inline-flex items-center justify-center rounded bg-[#e8c678] px-1.5 py-0.5 text-[11px] font-bold text-[#11151b]">
+                  E
+                </span>
+                <Church className="w-4 h-4 text-[#e9d5ff]" />
+                <span>Entrar na Capela · Pia Batismal</span>
+              </div>
+            )}
+
+          {!isModalBlocking &&
+            !bikeUi.isTransitioning &&
+            !bikeUi.isRidingBike &&
+            bikeUi.nearInteractable === 'chair' && (
+              <div className="pointer-events-none mb-2.5 flex items-center gap-2.5 rounded-lg border border-[#e8c678]/65 bg-[#12161d]/92 px-3.5 py-2 text-xs font-medium text-[#f4efe4] shadow-lg">
+                <span className="inline-flex items-center justify-center rounded bg-[#e8c678] px-1.5 py-0.5 text-[11px] font-bold text-[#11151b]">
+                  E
+                </span>
+                <Armchair className="w-4 h-4 text-[#e8c678]" />
+                <span>Sentar para Ensinar</span>
+              </div>
+            )}
+
+          {!isModalBlocking &&
+            !bikeUi.isTransitioning &&
+            !bikeUi.isRidingBike &&
             bikeUi.nearInteractable === 'house' &&
             bikeUi.nearDoorAddress && (
               <div className="pointer-events-none mb-2.5 flex items-center gap-2.5 rounded-lg border border-[#e8c678]/45 bg-[#12161d]/92 px-3.5 py-2 text-xs font-medium text-[#f4efe4] shadow-lg">
@@ -1172,7 +1524,7 @@ export default function App() {
                 <span>
                   {bikeUi.nearDoorIsHome
                     ? 'Entrar na Casa da Dupla'
-                    : `Bater na porta · ${bikeUi.nearDoorAddress}`}
+                    : `Bater na Porta / Entrar · ${bikeUi.nearDoorAddress}`}
                 </span>
               </div>
             )}
@@ -1182,6 +1534,8 @@ export default function App() {
             bikeUi.nearBike &&
             !bikeUi.isRidingBike &&
             bikeUi.nearInteractable !== 'house' &&
+            bikeUi.nearInteractable !== 'chapel' &&
+            bikeUi.nearInteractable !== 'chair' &&
             bikeUi.nearInteractable !== 'pedestrian' && (
               <div className="pointer-events-none mb-2.5 flex items-center gap-2.5 rounded-lg border border-[#e8c678]/45 bg-[#12161d]/92 px-3.5 py-2 text-xs font-medium text-[#f4efe4] shadow-lg">
                 <span className="inline-flex items-center justify-center rounded bg-[#e8c678] px-1.5 py-0.5 text-[11px] font-bold text-[#11151b]">
@@ -1225,7 +1579,11 @@ export default function App() {
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
-                    <strong className="text-[#e8c678] font-semibold">P</strong> Agenda
+                    <strong className="text-[#e8c678] font-semibold">Q</strong> Oração
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-[#e8c678] font-semibold">TAB/P</strong> Celular
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
@@ -1247,11 +1605,11 @@ export default function App() {
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
-                    <strong className="text-[#e8c678] font-semibold">Botão Dir.</strong> Foco
+                    <strong className="text-[#e8c678] font-semibold">Q</strong> Oração
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
-                    <strong className="text-[#e8c678] font-semibold">P</strong> Agenda
+                    <strong className="text-[#e8c678] font-semibold">TAB/P</strong> Celular
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
@@ -1267,6 +1625,23 @@ export default function App() {
           )}
         </div>
       )}
+
+      {/* PC Bottom-Right Mental Prayer Button */}
+      {showGameHud &&
+        platformMode === 'pc' &&
+        !photoUi.active &&
+        !shutterFlash &&
+        !pedestrianEncounter &&
+        !doorEncounter &&
+        !isModalBlocking && (
+          <div className="absolute bottom-5 right-5 z-10">
+            <MentalPrayerButton
+              prayerUi={prayerUi}
+              spiritLevel={rpgState.spiritLevel}
+              onTrigger={handleTriggerMentalPrayer}
+            />
+          </div>
+        )}
 
       {/* Independent Photo / Drone Mode HUD (F6) */}
       {showGameHud &&
@@ -1379,21 +1754,21 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={handleToggleAreaBook}
+                onClick={() => handleTogglePhone()}
                 className="flex h-11 items-center justify-center gap-2 rounded-lg border border-[#e8c678]/35 bg-[#e8c678]/12 px-3 text-xs font-semibold text-[#f8e7ba] hover:bg-[#e8c678]/20 cursor-pointer"
               >
-                <Users className="h-4 w-4 text-[#e8c678]" />
-                <span>Livro de Área (TAB)</span>
+                <Smartphone className="h-4 w-4 text-[#e8c678]" />
+                <span>Celular (TAB/P)</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={handleTogglePlanner}
+                  onClick={() => handleTogglePhone('pesquisadores')}
                   className="flex h-11 items-center justify-center gap-2 rounded-lg border border-white/12 bg-white/5 px-3 text-xs font-medium text-[#e6dfd2] hover:bg-white/10 cursor-pointer"
                 >
-                  <BookOpen className="h-4 w-4 text-[#e8c678]" />
-                  <span>Agenda</span>
+                  <Users className="h-4 w-4 text-[#e8c678]" />
+                  <span>Pesquisadores</span>
                 </button>
                 <button
                   type="button"
@@ -1556,30 +1931,124 @@ export default function App() {
         </div>
       )}
 
-      {/* Physical Missionary Weekly Planner Notebook */}
-      {showGameHud && (
-        <WeeklyPlannerModal
-          isOpen={isPlannerOpen}
-          onClose={handleClosePlanner}
-          onPlayAudio={handlePlannerAudio}
-        />
+      {/* 4-Second Smartphone Push Notification (shown when Smartphone is closed) */}
+      {showGameHud && !isPhoneOpen && pushNotification && (
+        <div
+          role="status"
+          className={`pointer-events-auto fixed z-35 w-[min(320px,calc(100vw-24px))] rounded-xl border border-[#e8c678]/65 bg-[#111722] p-3 text-[#f4efe4] shadow-2xl ${
+            platformMode === 'mobile' ? 'top-26 right-3' : 'top-16 right-5'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <Bell className="h-4 w-4 text-[#e8c678] shrink-0 mt-0.5" />
+            <button
+              type="button"
+              onClick={() => handleTogglePhone('planejador')}
+              className="min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <div className="text-xs font-bold text-[#e8c678]">{pushNotification.title}</div>
+              <div className="mt-0.5 text-[11px] leading-snug text-[#efeae0]">
+                {pushNotification.body}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPushNotification(null)}
+              aria-label="Fechar notificação"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#9fa8b7] hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
-      {/* Missionary RPG Area Book Modal ("Livro de Área" - TAB) */}
-      {showGameHud && (
-        <AreaBookModal
-          isOpen={isAreaBookOpen}
-          rpgState={rpgState}
-          onClose={() => setIsAreaBookOpen(false)}
-        />
+      {/* Gold Baptism Day Alert Chip (Outdoor when Phone closed) */}
+      {showGameHud &&
+        !isPhoneOpen &&
+        !isModalBlocking &&
+        sceneMode === 'outdoor' &&
+        dueBaptisms.length > 0 && (
+          <div className="pointer-events-auto fixed top-24 left-1/2 -translate-x-1/2 z-25 flex items-center gap-2.5 rounded-xl border border-[#fde68a]/80 bg-[#231d11]/94 px-3.5 py-2 text-xs text-[#fde68a] shadow-2xl max-w-[92vw]">
+            <Droplets className="h-4 w-4 shrink-0 text-[#fde68a]" />
+            <span className="font-bold truncate">
+              Dia do Batismo de {dueBaptisms[0].personName}! Vá até a Capela
+            </span>
+            {chapelDoor && (
+              <button
+                type="button"
+                onClick={() => {
+                  const yaw = chapelDoor.facingYaw ?? 0;
+                  setActiveGpsTarget({
+                    appointmentId: 'chapel_baptism_route',
+                    houseId: chapelDoor.id,
+                    personName: 'Capela da Vila Mariana',
+                    endereco: chapelDoor.address,
+                    x: chapelDoor.x + Math.sin(yaw) * 2.1,
+                    y: chapelDoor.y,
+                    z: chapelDoor.z + Math.cos(yaw) * 2.1,
+                    doorX: chapelDoor.x,
+                    doorY: chapelDoor.y,
+                    doorZ: chapelDoor.z,
+                    isAuto: false,
+                  });
+                  showToast('Rota GPS traçada até a Capela!');
+                }}
+                className="shrink-0 inline-flex items-center gap-1 rounded-md bg-[#fde68a] px-2 py-1 text-[10px] font-extrabold text-[#11151b] hover:bg-[#fef08a] cursor-pointer"
+              >
+                <Navigation className="h-3 w-3" />
+                <span>GPS Capela</span>
+              </button>
+            )}
+          </div>
+        )}
+
+      {/* Living Room Exit Button before sitting at chairs */}
+      {showGameHud && sceneMode === 'house_interior' && !activeLessonCtx && !isModalBlocking && (
+        <div className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 z-25 flex items-center gap-3 rounded-xl border border-[#e8c678]/50 bg-[#12161d]/92 px-3.5 py-2 text-xs text-[#f4efe4] shadow-xl">
+          <span>Caminhe até as duas cadeiras iluminadas para iniciar a lição</span>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.exitInteriorToOutdoor()}
+            className="shrink-0 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+          >
+            Sair da Casa
+          </button>
+        </div>
       )}
+
+      {/* Dockable Right-Side Missionary Smartphone (non-blocking movement) */}
+      {showGameHud &&
+        !photoUi.active &&
+        !doorEncounter &&
+        !pedestrianEncounter &&
+        !activeLessonCtx &&
+        !baptismCeremonyCtx &&
+        !chapelModalState && (
+          <PhoneUI
+            isOpen={isPhoneOpen}
+            initialApp={phoneInitialApp}
+            rpgState={rpgState}
+            dayClock={snapshot.dayClock}
+            playerX={snapshot.playerX}
+            playerZ={snapshot.playerZ}
+            colliders={colliders}
+            snapshot={snapshot}
+            chapelDoor={chapelDoor}
+            pushNotification={pushNotification}
+            onDismissNotification={() => setPushNotification(null)}
+            onClose={() => setIsPhoneOpen(false)}
+            onNotifyToast={(msg) => showToast(msg)}
+            onResetMission={handleResetMission}
+          />
+        )}
 
       {/* Unified Bottom-of-Screen Cinematic Dialogue (Pedestrians + Neighborhood Doors + Casa da Dupla) */}
       {showGameHud && (pedestrianEncounter || doorEncounter) && (
         <PedestrianDialogueModal
           pedestrianSession={pedestrianEncounter}
           doorSession={doorEncounter}
-          elder1={rpgState.elder1}
+          spiritLevel={rpgState.spiritLevel}
           dailyProgress={dailyProgress}
           nightFactor={snapshot.dayClock?.nightFactor ?? 0}
           onSelectPedestrianApproach={handleSelectPedestrianApproach}
@@ -1589,6 +2058,147 @@ export default function App() {
           onScheduleDoorVisit={handleScheduleDialogueVisit}
           onFinishDayAndSleep={handleFinishDayAndSleep}
           onCloseDoor={handleCloseDoorEncounter}
+        />
+      )}
+
+      {/* Living Room Interior Lesson UI (Phase 3) */}
+      {showGameHud && activeLessonCtx && (
+        <LessonUI
+          context={activeLessonCtx}
+          chapelLocation={
+            chapelDoor
+              ? {
+                  x: chapelDoor.x,
+                  y: chapelDoor.y,
+                  z: chapelDoor.z,
+                  label: chapelDoor.address,
+                }
+              : null
+          }
+          onVisitProgressed={() => engineRef.current?.recordInteriorVisitCompleted()}
+          onScheduledNotification={(title, body) => triggerPhonePush(title, body)}
+          onNotifyToast={(msg) => showToast(msg)}
+          onCloseAndExit={handleCloseLessonAndExit}
+        />
+      )}
+
+      {/* Chapel Encounter Modal (Testemunho < 80 Postponement or Info) */}
+      {showGameHud && chapelModalState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Capela da Vila Mariana"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#e8c678]/50 bg-[#121620] p-5 text-[#f4efe4] shadow-2xl">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#c084fc]/18 text-[#e9d5ff]">
+                <Church className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-2xl font-bold leading-none text-white">
+                  Capela da Vila Mariana
+                </h2>
+                <p className="mt-1 text-xs text-[#a8b0be]">Pia Batismal e Reuniões da Ala</p>
+              </div>
+            </div>
+
+            {chapelModalState.kind === 'postpone' ? (
+              <div className="mt-4 space-y-3">
+                <div className="rounded-xl border border-amber-400/40 bg-amber-950/30 p-3.5">
+                  <div className="text-xs font-bold text-[#fde68a]">
+                    Preparação Espiritual Necessária ({chapelModalState.testemunho ?? 0}% / 80%)
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#f4efe4]">
+                    {chapelModalState.candidateName} chegou à Capela, mas seu Testemunho de Jesus Cristo ainda está em{' '}
+                    <strong>{chapelModalState.testemunho ?? 0}%</strong> (mínimo de <strong>80%</strong> para entrar nas águas do batismo).
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePostponeBaptism}
+                    className="flex-1 min-h-[42px] rounded-xl bg-[#e8c678] hover:bg-[#f2d48f] text-[#11151b] px-4 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CalendarPlus className="h-4 w-4" />
+                    <span>Adiar Batismo (+3 dias) e Remarcar Visita</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChapelModalState(null)}
+                    className="min-h-[42px] rounded-xl border border-white/15 bg-white/8 hover:bg-white/14 px-4 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <p className="text-sm leading-relaxed text-[#dfd9cc]">
+                  Esta é a Capela da Ala Vila Mariana. Quando um pesquisador aceitar o desafio batismal e atingir{' '}
+                  <strong className="text-[#fde68a]">80% de Testemunho de Jesus Cristo</strong>, traga-o aqui no dia combinado para o batismo na pia batismal.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setChapelModalState(null)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#e8c678] hover:bg-[#f2d48f] text-[#11151b] text-xs font-extrabold cursor-pointer"
+                >
+                  Continuar Missão
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Baptism Room Celebration Overlay */}
+      {showGameHud && sceneMode === 'baptism_room' && baptismCeremonyCtx && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Batismo Realizado"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed inset-x-0 bottom-5 z-40 flex justify-center px-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl border-2 border-[#fde68a]/80 bg-[#121620]/95 p-5 text-center text-[#f4efe4] shadow-[0_24px_60px_rgba(0,0,0,0.85)]">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#fde68a]/20 text-[#fde68a]">
+              <Award className="h-6 w-6" />
+            </div>
+            <h2 className="mt-2 font-display text-3xl font-bold tracking-wide text-[#fde68a]">
+              Batismo Realizado!
+            </h2>
+            <p className="mt-1.5 text-sm text-[#f4efe4]">
+              <strong>{baptismCeremonyCtx.personName}</strong> entrou pelas águas do batismo na Capela da Vila Mariana com fé firme em Jesus Cristo.
+            </p>
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#fde68a]/40 bg-[#fde68a]/12 px-3.5 py-1 text-xs font-bold text-[#fde68a]">
+              <Droplets className="h-3.5 w-3.5" />
+              <span>+150 Pontos da Missão · Novo Membro na Ala</span>
+            </div>
+
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={handleFinishBaptismCeremony}
+                className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-[#e8c678] to-[#fde68a] text-[#11151b] text-sm font-extrabold hover:brightness-105 cursor-pointer"
+              >
+                Concluir e Sair da Capela
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 0.7s Smooth Fade-to-Black Scene Transition Overlay */}
+      {fadeAlpha > 0.005 && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-50 bg-black"
+          style={{
+            opacity: fadeAlpha,
+            pointerEvents: fadeAlpha > 0.02 ? 'auto' : 'none',
+          }}
         />
       )}
 

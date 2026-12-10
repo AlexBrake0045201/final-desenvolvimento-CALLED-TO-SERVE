@@ -358,32 +358,11 @@ export function buildOutdoorEnvironmentTexture(
  */
 export function buildDayCycleEnvironmentSet(
   renderer: THREE.WebGLRenderer,
-  tracker: ResourceTracker
+  tracker: ResourceTracker,
+  isMobile = false
 ): DayEnvironmentSet {
   const pmrem = new THREE.PMREMGenerator(renderer);
 
-  const morning = bakeEnvironmentPreset(
-    pmrem,
-    new THREE.Vector3(-0.60, 0.47, 0.65),
-    0x2962ad,
-    0x78addf,
-    0xe4d5be,
-    0x5d4c3b,
-    0x485d3c,
-    0xfff0d8,
-    0.92
-  );
-  const noon = bakeEnvironmentPreset(
-    pmrem,
-    new THREE.Vector3(0.32, 0.72, 0.61),
-    0x2058a4,
-    0x6b9fd6,
-    0xdce2ea,
-    0x5c4b3a,
-    0x475c3b,
-    0xfff4e2,
-    0.96
-  );
   const golden = bakeEnvironmentPreset(
     pmrem,
     SUN_DIRECTION,
@@ -407,12 +386,41 @@ export function buildDayCycleEnvironmentSet(
     0.34
   );
 
+  const morning = isMobile
+    ? golden
+    : bakeEnvironmentPreset(
+        pmrem,
+        new THREE.Vector3(-0.60, 0.47, 0.65),
+        0x2962ad,
+        0x78addf,
+        0xe4d5be,
+        0x5d4c3b,
+        0x485d3c,
+        0xfff0d8,
+        0.92
+      );
+  const noon = isMobile
+    ? golden
+    : bakeEnvironmentPreset(
+        pmrem,
+        new THREE.Vector3(0.32, 0.72, 0.61),
+        0x2058a4,
+        0x6b9fd6,
+        0xdce2ea,
+        0x5c4b3a,
+        0x475c3b,
+        0xfff4e2,
+        0.96
+      );
+
   pmrem.dispose();
 
-  tracker.trackRenderTarget(morning.renderTarget);
-  tracker.trackRenderTarget(noon.renderTarget);
   tracker.trackRenderTarget(golden.renderTarget);
   tracker.trackRenderTarget(night.renderTarget);
+  if (!isMobile) {
+    tracker.trackRenderTarget(morning.renderTarget);
+    tracker.trackRenderTarget(noon.renderTarget);
+  }
 
   return { morning, noon, golden, night };
 }

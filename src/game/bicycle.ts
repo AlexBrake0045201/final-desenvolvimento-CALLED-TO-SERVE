@@ -226,7 +226,7 @@ export class BicycleActor {
   private kickstandBlend = 1;
   private brakeDive = 0;
   private headlightLensMat!: THREE.MeshStandardMaterial;
-  private headlightSpot!: THREE.SpotLight;
+  private headlightSpot: THREE.SpotLight | null = null;
   private readonly collisionScratch = { x: 0, z: 0 };
   private disposables: Array<{ dispose: () => void }> = [];
 
@@ -236,7 +236,8 @@ export class BicycleActor {
     initialYaw: number,
     contactShadowTex: THREE.Texture,
     maxAnisotropy: number,
-    resourceTracker?: ResourceTracker
+    resourceTracker?: ResourceTracker,
+    mobileLite = false
   ) {
     void contactShadowTex;
     this.x = initialX;
@@ -261,8 +262,8 @@ export class BicycleActor {
       return m;
     };
 
-    const uniformPbr = getSharedUniformPbrPack(resourceTracker, maxAnisotropy);
-    if (!resourceTracker) {
+    const uniformPbr = mobileLite ? null : getSharedUniformPbrPack(resourceTracker, maxAnisotropy);
+    if (!resourceTracker && uniformPbr) {
       this.disposables.push(
         uniformPbr.leatherMap,
         uniformPbr.leatherNormal,
@@ -273,93 +274,119 @@ export class BicycleActor {
 
     // Classic São Paulo metallic deep navy-cobalt commuter enamel frame
     const framePaintMat = trackM(
-      new THREE.MeshPhysicalMaterial({
-        color: 0x1e436e,
-        roughness: 0.28,
-        metalness: 0.55,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.14,
-        envMapIntensity: 0.9,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0x1e436e })
+        : new THREE.MeshPhysicalMaterial({
+            color: 0x1e436e,
+            roughness: 0.28,
+            metalness: 0.55,
+            clearcoat: 0.85,
+            clearcoatRoughness: 0.14,
+            envMapIntensity: 0.9,
+          })
     );
     const chromeMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xd9dfe6,
-        roughness: 0.18,
-        metalness: 0.9,
-        envMapIntensity: 1.0,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0xd9dfe6 })
+        : new THREE.MeshStandardMaterial({
+            color: 0xd9dfe6,
+            roughness: 0.18,
+            metalness: 0.9,
+            envMapIntensity: 1.0,
+          })
     );
     const rimMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xbac2cc,
-        roughness: 0.28,
-        metalness: 0.82,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0xbac2cc })
+        : new THREE.MeshStandardMaterial({
+            color: 0xbac2cc,
+            roughness: 0.28,
+            metalness: 0.82,
+          })
     );
     const spokeMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xcfd6de,
-        roughness: 0.32,
-        metalness: 0.85,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0xcfd6de })
+        : new THREE.MeshStandardMaterial({
+            color: 0xcfd6de,
+            roughness: 0.32,
+            metalness: 0.85,
+          })
     );
     const tireMat = trackM(
-      new THREE.MeshStandardMaterial({
-        map: uniformPbr.tireTreadMap,
-        color: 0x202328,
-        roughness: 0.88,
-        metalness: 0.04,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0x202328 })
+        : new THREE.MeshStandardMaterial({
+            map: uniformPbr!.tireTreadMap,
+            color: 0x202328,
+            roughness: 0.88,
+            metalness: 0.04,
+          })
     );
     const matteBlackMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0x191c22,
-        roughness: 0.68,
-        metalness: 0.18,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0x191c22 })
+        : new THREE.MeshStandardMaterial({
+            color: 0x191c22,
+            roughness: 0.68,
+            metalness: 0.18,
+          })
     );
     const leatherMat = trackM(
-      new THREE.MeshStandardMaterial({
-        map: uniformPbr.leatherMap,
-        normalMap: uniformPbr.leatherNormal,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: uniformPbr.leatherRoughness,
-        roughness: 1.0,
-        metalness: 0.04,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0x5c361e })
+        : new THREE.MeshStandardMaterial({
+            map: uniformPbr!.leatherMap,
+            normalMap: uniformPbr!.leatherNormal,
+            normalScale: new THREE.Vector2(0.55, 0.55),
+            roughnessMap: uniformPbr!.leatherRoughness,
+            roughness: 1.0,
+            metalness: 0.04,
+          })
     );
     const chainMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b4048,
-        roughness: 0.42,
-        metalness: 0.72,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0x3b4048 })
+        : new THREE.MeshStandardMaterial({
+            color: 0x3b4048,
+            roughness: 0.42,
+            metalness: 0.72,
+          })
     );
     const amberReflectorMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xe68a1c,
-        emissive: 0x452200,
-        roughness: 0.25,
-        metalness: 0.1,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0xe68a1c, emissive: 0x452200 })
+        : new THREE.MeshStandardMaterial({
+            color: 0xe68a1c,
+            emissive: 0x452200,
+            roughness: 0.25,
+            metalness: 0.1,
+          })
     );
     const tailRedMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xcc2020,
-        emissive: 0x450505,
-        roughness: 0.24,
-        metalness: 0.1,
-      })
+      mobileLite
+        ? new THREE.MeshLambertMaterial({ color: 0xcc2020, emissive: 0x450505 })
+        : new THREE.MeshStandardMaterial({
+            color: 0xcc2020,
+            emissive: 0x450505,
+            roughness: 0.24,
+            metalness: 0.1,
+          })
     );
     this.headlightLensMat = trackM(
-      new THREE.MeshStandardMaterial({
-        color: 0xfef9e6,
-        emissive: 0xffdf9a,
-        emissiveIntensity: 0.15,
-        roughness: 0.15,
-        metalness: 0.08,
-      })
+      mobileLite
+        ? (new THREE.MeshLambertMaterial({
+            color: 0xfef9e6,
+            emissive: 0xffdf9a,
+            emissiveIntensity: 0.15,
+          }) as unknown as THREE.MeshStandardMaterial)
+        : new THREE.MeshStandardMaterial({
+            color: 0xfef9e6,
+            emissive: 0xffdf9a,
+            emissiveIntensity: 0.15,
+            roughness: 0.15,
+            metalness: 0.08,
+          })
     );
 
     // =========================================================================
@@ -690,17 +717,19 @@ export class BicycleActor {
     headlightLens.position.set(0, 0.69, 0.469);
     bikeSub.add(headlightLens);
 
-    // Night beam SpotLight mounted on steering sub-frame so light follows handlebars
-    this.headlightSpot = new THREE.SpotLight(0xffe6b0, 0, 22, Math.PI * 0.24, 0.52, 1.5);
-    this.headlightSpot.castShadow = false;
-    this.headlightSpot.position.set(0, 0.69, 0.49);
-    const headlightTarget = new THREE.Object3D();
-    headlightTarget.position.set(0, 0.14, 7.5);
-    bikeSub.add(headlightTarget);
-    bikeSub.add(this.headlightSpot);
-    this.headlightSpot.target = headlightTarget;
-    this.headlightSpot.visible = false;
-    this.disposables.push(this.headlightSpot);
+    // Night beam SpotLight mounted on steering sub-frame so light follows handlebars (Desktop only)
+    if (!mobileLite) {
+      this.headlightSpot = new THREE.SpotLight(0xffe6b0, 0, 22, Math.PI * 0.24, 0.52, 1.5);
+      this.headlightSpot.castShadow = false;
+      this.headlightSpot.position.set(0, 0.69, 0.49);
+      const headlightTarget = new THREE.Object3D();
+      headlightTarget.position.set(0, 0.14, 7.5);
+      bikeSub.add(headlightTarget);
+      bikeSub.add(this.headlightSpot);
+      this.headlightSpot.target = headlightTarget;
+      this.headlightSpot.visible = false;
+      this.disposables.push(this.headlightSpot);
+    }
 
     // Chrome quill stem rising to handlebar clamp
     const stemBase = new THREE.Vector3(0, 0.835, 0.335);
@@ -1104,8 +1133,10 @@ export class BicycleActor {
     const activeGlow = this.isRiding ? Math.max(nightFactor, 0.05) : nightFactor * 0.35;
     this.headlightLensMat.emissiveIntensity = 0.12 + activeGlow * 1.9;
     const beamOn = this.isRiding && nightFactor > 0.18;
-    this.headlightSpot.visible = beamOn;
-    this.headlightSpot.intensity = beamOn ? Math.min(1, (nightFactor - 0.18) / 0.55) * 6.5 : 0;
+    if (this.headlightSpot) {
+      this.headlightSpot.visible = beamOn;
+      this.headlightSpot.intensity = beamOn ? Math.min(1, (nightFactor - 0.18) / 0.55) * 6.5 : 0;
+    }
   }
 
   public dispose(): void {

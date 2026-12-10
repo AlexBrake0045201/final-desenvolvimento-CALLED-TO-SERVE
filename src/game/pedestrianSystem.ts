@@ -14,6 +14,13 @@ import {
   bakePedestrianShirtTexture,
   bakeTintedModularTexture,
 } from './textures';
+import {
+  calculateApproachSuccess,
+  generateNPCProfile,
+  NPCArchetype,
+  NPCProfile,
+} from './npcProfile';
+import { consumeSpiritForApproach, getSpiritLevel } from './rpgState';
 import { SpatialWorldGrid, WorldColliders } from './types';
 
 const WALK_NATIVE_SPEED = 1.675; // matches anim_walk.glb root displacement
@@ -27,22 +34,28 @@ export type PedestrianShirtKey = 'azul' | 'verde' | 'cinza' | 'vermelho' | 'amar
 export type PedestrianPantsKey = 'jeans' | 'bege';
 export type PedestrianApproachChoice = 'caridade' | 'fe' | 'direta';
 export type PedestrianReactionType = 'listening' | 'positive' | 'negative';
+export type PedestrianAttemptOutcome = 'accepted' | 'rejected';
 
 export interface PedestrianEncounterSession {
   id: string;
   name: string;
   shirtColor: PedestrianShirtKey;
   pantsColor: PedestrianPantsKey;
+  npcProfile: NPCProfile;
   receptividadeInicial: number;
   receptividade: number;
   necessidadeOculta: PedestrianNeed;
   necessidadeDescoberta: boolean;
-  turn: 1 | 2;
+  turn: 1 | 2 | 3;
   speakerLine: string;
   companionHint: string;
   approachUsed?: PedestrianApproachChoice;
   reaction: PedestrianReactionType;
   savedToAreaBook: boolean;
+  attemptOutcome?: PedestrianAttemptOutcome;
+  rolledChance?: number;
+  casaId?: string | null;
+  casaEndereco?: string | null;
 }
 
 const SHIRT_PALETTE: Record<PedestrianShirtKey, string> = {
@@ -108,6 +121,7 @@ export interface CriarPedestreOptions {
   shirtColor?: PedestrianShirtKey;
   pantsColor?: PedestrianPantsKey;
   heightScale?: number;
+  archetype?: NPCArchetype;
   receptividadeInicial?: number;
   necessidadeOculta?: PedestrianNeed;
   x?: number;
@@ -131,6 +145,7 @@ export interface PedestreInstance {
   shirtColor: PedestrianShirtKey;
   pantsColor: PedestrianPantsKey;
   heightScale: number;
+  npcProfile: NPCProfile;
   receptividadeInicial: number;
   receptividade: number;
   necessidadeOculta: PedestrianNeed;
@@ -181,7 +196,8 @@ function getOrCreatePedestrianMaterials(
   shirtKey: PedestrianShirtKey,
   pantsKey: PedestrianPantsKey,
   tracker: ResourceTracker,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  mobileLite = false
 ): {
   skinHeadMat: THREE.Material;
   skinBodyMat: THREE.Material;
@@ -191,6 +207,44 @@ function getOrCreatePedestrianMaterials(
   shirtMat: THREE.Material;
   pantsMat: THREE.Material;
 } {
+  if (mobileLite) {
+    let headMap: THREE.Texture | null = null;
+    let bodyMap: THREE.Texture | null = null;
+    let eyeMap: THREE.Texture | null = null;
+    sourceScene.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mat = (Array.isArray(mesh.material)
+        ? mesh.material[0]
+        : mesh.material) as THREE.MeshStandardMaterial;
+      if (mesh.name === 'Wolf3D_Head') headMap = mat.map ?? null;
+      else if (mesh.name === 'Wolf3D_Body') bodyMap = mat.map ?? null;
+      else if ((mesh.name === 'EyeLeft' || mesh.name === 'EyeRight') && !eyeMap) eyeMap = mat.map ?? null;
+    });
+
+    const skinHeadMat = tracker.getOrCreateMaterial('ped:lite:skinHead', () =>
+      new THREE.MeshLambertMaterial({ map: headMap, color: 0xf4e4d6 })
+    );
+    const skinBodyMat = tracker.getOrCreateMaterial('ped:lite:skinBody', () =>
+      new THREE.MeshLambertMaterial({ map: bodyMap, color: 0xf4e4d6 })
+    );
+    const eyeMat = tracker.getOrCreateMaterial('ped:lite:eye', () =>
+      new THREE.MeshLambertMaterial({ map: eyeMap, color: 0xffffff })
+    );
+    const hairMat = tracker.getOrCreateMaterial('ped:lite:hair', () =>
+      new THREE.MeshLambertMaterial({ color: 0x3b2a20 })
+    );
+    const shoeMat = tracker.getOrCreateMaterial('ped:lite:shoes', () =>
+      new THREE.MeshLambertMaterial({ color: 0x22252b })
+    );
+    const shirtMat = tracker.getOrCreateMaterial(`ped:lite:shirt:${shirtKey}`, () =>
+      new THREE.MeshLambertMaterial({ color: SHIRT_PALETTE[shirtKey] })
+    );
+    const pantsMat = tracker.getOrCreateMaterial(`ped:lite:pants:${pantsKey}`, () =>
+      new THREE.MeshLambertMaterial({ color: PANTS_PALETTE[pantsKey].hex })
+    );
+    return { skinHeadMat, skinBodyMat, eyeMat, hairMat, shoeMat, shirtMat, pantsMat };
+  }
   // Locate source maps once from companionScene template
   let headImg: CanvasImageSource | undefined;
   let headNormImg: CanvasImageSource | undefined;
@@ -387,14 +441,16 @@ export function criarPedestre(
   tracker: ResourceTracker,
   maxAnisotropy: number,
   castShadows: boolean,
-  options: CriarPedestreOptions
+  options: CriarPedestreOptions,
+  mobileLite = false
 ): PedestreInstance {
   const shirtColor = options.shirtColor ?? pickRandom(SHIRT_KEYS);
   const pantsColor = options.pantsColor ?? pickRandom(PANTS_KEYS);
   const heightScale = options.heightScale ?? 0.94 + Math.random() * 0.12;
   const widthScale = 1 + (heightScale - 1) * 0.42;
+  const npcProfile = generateNPCProfile(options.archetype);
   const receptividadeInicial =
-    options.receptividadeInicial ?? 10 + Math.floor(Math.random() * 31); // 10..40%
+    options.receptividadeInicial ?? Math.round(npcProfile.receptividadeBase * 100);
   const necessidadeOculta = options.necessidadeOculta ?? pickRandom(NEEDS_POOL);
   const name = options.name ?? pickRandom(BRAZILIAN_NAMES);
 
@@ -403,7 +459,8 @@ export function criarPedestre(
     shirtColor,
     pantsColor,
     tracker,
-    maxAnisotropy
+    maxAnisotropy,
+    mobileLite
   );
 
   const root = new THREE.Group();
@@ -451,7 +508,7 @@ export function criarPedestre(
     else if (mesh.name === 'Wolf3D_Outfit_Footwear') mesh.material = mats.shoeMat;
 
     mesh.castShadow = castShadows;
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = castShadows;
     mesh.frustumCulled = false;
   });
 
@@ -494,6 +551,7 @@ export function criarPedestre(
     shirtColor,
     pantsColor,
     heightScale,
+    npcProfile,
     receptividadeInicial,
     receptividade: receptividadeInicial,
     necessidadeOculta,
@@ -813,6 +871,7 @@ export class PedestrianSpawnerSystem {
   private readonly tracker: ResourceTracker;
   private readonly maxAnisotropy: number;
   private readonly castShadows: boolean;
+  private readonly mobileLite: boolean;
   private readonly sharedTemplateGeometries = new Set<THREE.BufferGeometry>();
 
   private spawnTimer = 7.5; // First street spawn occurs ~2.5s into play, then every 10s
@@ -825,7 +884,8 @@ export class PedestrianSpawnerSystem {
     colliders: WorldColliders,
     tracker: ResourceTracker,
     maxAnisotropy: number,
-    castShadows: boolean
+    castShadows: boolean,
+    mobileLite = false
   ) {
     this.group.name = 'street-pedestrians-spawner';
     this.assets = assets;
@@ -833,6 +893,7 @@ export class PedestrianSpawnerSystem {
     this.tracker = tracker;
     this.maxAnisotropy = maxAnisotropy;
     this.castShadows = castShadows;
+    this.mobileLite = mobileLite;
 
     assets.companionScene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -978,7 +1039,8 @@ export class PedestrianSpawnerSystem {
         x: startWp.x,
         z: startWp.z,
         yaw,
-      }
+      },
+      this.mobileLite
     );
     ped.prevWaypointIdx = startWp.index;
     ped.currentWaypointIdx = nextWp.index;
@@ -1488,40 +1550,51 @@ export class PedestrianSpawnerSystem {
     ped.dialogueTime = 0;
     ped.stepBackActive = false;
 
+    const currentChance = Math.round(
+      calculateApproachSuccess(ped.npcProfile, getSpiritLevel())
+    );
+    ped.receptividade = currentChance;
+
     this.activePedId = ped.id;
     this.activeSession = {
       id: ped.id,
       name: ped.name,
       shirtColor: ped.shirtColor,
       pantsColor: ped.pantsColor,
+      npcProfile: { ...ped.npcProfile },
       receptividadeInicial: ped.receptividadeInicial,
-      receptividade: ped.receptividade,
+      receptividade: currentChance,
       necessidadeOculta: ped.necessidadeOculta,
       necessidadeDescoberta: ped.necessidadeDescoberta,
       turn: 1,
       speakerLine: ped.greeting,
       companionHint:
-        'Use Caridade para ouvir e descobrir o que ela/ele mais precisa, Fé para compartilhar esperança ou entregue um folheto.',
+        'Ouça com Caridade, compartilhe Fé ou entregue um folheto antes de fazer o convite para a Lição 1.',
       reaction: 'listening',
       savedToAreaBook: false,
     };
 
-    return { ...this.activeSession };
+    return { ...this.activeSession, npcProfile: { ...this.activeSession.npcProfile } };
   }
 
   public applyApproach(choice: PedestrianApproachChoice): PedestrianEncounterSession | null {
     if (!this.activeSession || !this.activePedId || this.activeSession.turn !== 1) {
-      return this.activeSession ? { ...this.activeSession } : null;
+      return this.activeSession
+        ? { ...this.activeSession, npcProfile: { ...this.activeSession.npcProfile } }
+        : null;
     }
 
     const ped = this.pedestrians.find((p) => p.id === this.activePedId);
     if (!ped) return null;
 
-    const prevReceptividade = ped.receptividade;
+    let positiveGesture = false;
+    let guardedGesture = false;
 
     if (choice === 'caridade') {
       ped.necessidadeDescoberta = true;
-      ped.receptividade = THREE.MathUtils.clamp(ped.receptividade + 25, 0, 100);
+      ped.npcProfile.resistencia = Math.max(0, ped.npcProfile.resistencia - 6);
+      ped.npcProfile.testemunhoCristo = Math.min(100, ped.npcProfile.testemunhoCristo + 3);
+      positiveGesture = true;
 
       const needLine =
         ped.necessidadeOculta === 'Família'
@@ -1532,37 +1605,37 @@ export class PedestrianSpawnerSystem {
 
       this.activeSession.speakerLine = needLine;
       this.activeSession.companionHint =
-        ped.receptividade > 50
-          ? 'Excelente! A receptividade passou de 50% — já podemos convidá-lo(a) para a Lição 1.'
-          : 'Você descobriu a necessidade real, mas a abertura ainda ficou abaixo de 50% para marcar visita hoje.';
+        'Você descobriu a necessidade real e reduziu a resistência. Confira a Sintonia Espiritual para o convite (-10 Espírito).';
     } else if (choice === 'fe') {
-      ped.receptividade = THREE.MathUtils.clamp(ped.receptividade + 20, 0, 100);
+      ped.npcProfile.testemunhoCristo = Math.min(100, ped.npcProfile.testemunhoCristo + 6);
+      ped.npcProfile.resistencia = Math.max(0, ped.npcProfile.resistencia - 3);
+      positiveGesture = true;
       this.activeSession.speakerLine =
         'Bonita mensagem! Acreditar que Deus se importa com cada pessoa traz mesmo um alento diferente para o dia.';
       this.activeSession.companionHint =
-        ped.receptividade > 50
-          ? 'A mensagem de fé tocou! A receptividade passou de 50% — faça o convite para a Lição 1.'
-          : 'A mensagem foi bem recebida, mas a receptividade não passou de 50% nesta conversa.';
+        'O testemunho de Cristo tocou o coração! Observe o anel de Sintonia Espiritual antes de confirmar o convite.';
     } else {
-      const accepted = ped.receptividadeInicial >= 25;
-      ped.receptividade = THREE.MathUtils.clamp(
-        ped.receptividade + (accepted ? 10 : -10),
-        0,
-        100
-      );
-      this.activeSession.speakerLine = accepted
+      const openEnough = ped.npcProfile.receptividadeBase >= 0.34;
+      if (openEnough) {
+        ped.npcProfile.testemunhoCristo = Math.min(100, ped.npcProfile.testemunhoCristo + 2);
+        positiveGesture = true;
+      } else {
+        ped.npcProfile.resistencia = Math.min(40, ped.npcProfile.resistencia + 4);
+        guardedGesture = true;
+      }
+      this.activeSession.speakerLine = openEnough
         ? 'Ah, um folheto da Igreja? Posso dar uma olhada sim, obrigado pela atenção!'
-        : 'Olha, agradeço, mas normalmente não costumo pegar folhetos na rua. Estou com um pouco de pressa.';
-      this.activeSession.companionHint = accepted
-        ? 'A abordagem direta somou +10%, mas talvez falte passar de 50% para agendar uma visita agora.'
-        : 'Como a abertura inicial era baixa, a abordagem direta afastou um pouco (-10%).';
+        : 'Olha, agradeço, mas normalmente não costumo parar para folhetos na rua. Estou com um pouco de pressa.';
+      this.activeSession.companionHint = openEnough
+        ? 'A abordagem direta foi aceita. Veja a Sintonia Espiritual e decida se deseja convidar agora.'
+        : 'A abordagem direta encontrou resistência. Observe a Sintonia Espiritual antes de arriscar o convite.';
     }
 
-    if (ped.receptividade > prevReceptividade) {
+    if (positiveGesture) {
       ped.reaction = 'positive';
       ped.reactionDuration = 2.5;
       ped.stepBackActive = false;
-    } else if (ped.receptividade < prevReceptividade) {
+    } else if (guardedGesture) {
       ped.reaction = 'negative';
       ped.reactionDuration = 2.9;
       const stepDist = 0.36;
@@ -1580,60 +1653,120 @@ export class PedestrianSpawnerSystem {
     }
     ped.reactionTimer = 0;
 
-    this.activeSession.receptividade = ped.receptividade;
+    const updatedChance = Math.round(
+      calculateApproachSuccess(ped.npcProfile, getSpiritLevel())
+    );
+    ped.receptividade = updatedChance;
+
+    this.activeSession.npcProfile = { ...ped.npcProfile };
+    this.activeSession.receptividade = updatedChance;
     this.activeSession.necessidadeDescoberta = ped.necessidadeDescoberta;
     this.activeSession.approachUsed = choice;
     this.activeSession.reaction = ped.reaction;
     this.activeSession.turn = 2;
 
-    return { ...this.activeSession };
+    return { ...this.activeSession, npcProfile: { ...this.activeSession.npcProfile } };
   }
 
   public confirmLesson1Visit(): PedestrianEncounterSession | null {
-    if (!this.activeSession || !this.activePedId) return null;
+    if (!this.activeSession || !this.activePedId || this.activeSession.turn === 3) {
+      return null;
+    }
     const ped = this.pedestrians.find((p) => p.id === this.activePedId);
-    if (!ped || ped.receptividade <= 50) return null;
+    if (!ped) return null;
 
-    ped.contactSaved = true;
-    ped.state = 'happy_walk';
-    // Resume walking forward down the connected sidewalk waypoint graph
-    const nearestIdx =
-      ped.currentWaypointIdx >= 0
-        ? ped.currentWaypointIdx
-        : this.findNearestWaypointIndex(ped.x, ped.z);
-    if (nearestIdx >= 0) {
-      const nextWp = this.pickNextConnectedWaypoint(
-        nearestIdx,
-        ped.prevWaypointIdx,
-        Math.sin(ped.yaw),
-        Math.cos(ped.yaw)
-      );
-      if (nextWp) {
-        ped.prevWaypointIdx = nearestIdx;
-        ped.currentWaypointIdx = nextWp.index;
-        ped.targetX = nextWp.x;
-        ped.targetZ = nextWp.z;
+    const spiritBefore = getSpiritLevel();
+    const finalChance = calculateApproachSuccess(ped.npcProfile, spiritBefore);
+    consumeSpiritForApproach();
+
+    const accepted = Math.random() * 100 <= finalChance;
+    ped.receptividade = Math.round(finalChance);
+
+    if (accepted) {
+      ped.contactSaved = true;
+      ped.npcProfile.testemunhoCristo = Math.min(100, ped.npcProfile.testemunhoCristo + 15);
+      ped.reaction = 'positive';
+      ped.reactionDuration = 2.6;
+      ped.reactionTimer = 0;
+      ped.stepBackActive = false;
+
+      this.activeSession = {
+        ...this.activeSession,
+        npcProfile: { ...ped.npcProfile },
+        receptividade: Math.round(finalChance),
+        turn: 3,
+        attemptOutcome: 'accepted',
+        rolledChance: Math.round(finalChance),
+        savedToAreaBook: true,
+        reaction: 'positive',
+        speakerLine:
+          'Combinado, Élderes! Gostei muito da conversa — podem anotar meu contato para a Lição 1.',
+        companionHint: `Convite aceito (${Math.round(finalChance)}% de sintonia · -10 Espírito). Contato salvo em Pesquisadores e Planejador.`,
+      };
+    } else {
+      ped.finishedWithoutSave = true;
+      ped.reaction = 'negative';
+      ped.reactionDuration = 2.9;
+      ped.reactionTimer = 0;
+      const stepDist = 0.36;
+      const candX = ped.x - Math.sin(ped.yaw) * stepDist;
+      const candZ = ped.z - Math.cos(ped.yaw) * stepDist;
+      if (!isPointBlocked(candX, candZ, 0.36, this.colliders)) {
+        ped.stepBackActive = true;
+        ped.stepBackTargetX = candX;
+        ped.stepBackTargetZ = candZ;
+      } else {
+        ped.stepBackActive = false;
       }
+
+      this.activeSession = {
+        ...this.activeSession,
+        npcProfile: { ...ped.npcProfile },
+        receptividade: Math.round(finalChance),
+        turn: 3,
+        attemptOutcome: 'rejected',
+        rolledChance: Math.round(finalChance),
+        savedToAreaBook: false,
+        reaction: 'negative',
+        speakerLine:
+          'Agradeço muito o convite de vocês, mas prefiro não marcar nenhuma visita agora. Tenham um bom dia!',
+        companionHint: `Convite recusado (${Math.round(finalChance)}% de sintonia · -10 Espírito). Use Oração Mental (Q) para renovar o Espírito.`,
+      };
     }
 
-    const completed: PedestrianEncounterSession = {
-      ...this.activeSession,
-      savedToAreaBook: true,
-    };
-
-    this.activeSession = null;
-    this.activePedId = null;
-    return completed;
+    return { ...this.activeSession, npcProfile: { ...this.activeSession.npcProfile } };
   }
 
   public closeEncounter(): void {
     if (this.activePedId) {
       const ped = this.pedestrians.find((p) => p.id === this.activePedId);
-      if (ped && !ped.contactSaved) {
-        if (this.activeSession?.turn === 2) {
-          ped.finishedWithoutSave = true;
+      if (ped) {
+        if (ped.contactSaved) {
+          ped.state = 'happy_walk';
+          const nearestIdx =
+            ped.currentWaypointIdx >= 0
+              ? ped.currentWaypointIdx
+              : this.findNearestWaypointIndex(ped.x, ped.z);
+          if (nearestIdx >= 0) {
+            const nextWp = this.pickNextConnectedWaypoint(
+              nearestIdx,
+              ped.prevWaypointIdx,
+              Math.sin(ped.yaw),
+              Math.cos(ped.yaw)
+            );
+            if (nextWp) {
+              ped.prevWaypointIdx = nearestIdx;
+              ped.currentWaypointIdx = nextWp.index;
+              ped.targetX = nextWp.x;
+              ped.targetZ = nextWp.z;
+            }
+          }
+        } else {
+          if (this.activeSession && this.activeSession.turn >= 2) {
+            ped.finishedWithoutSave = true;
+          }
+          ped.state = 'walking';
         }
-        ped.state = 'walking';
       }
     }
     this.activeSession = null;
@@ -1641,7 +1774,9 @@ export class PedestrianSpawnerSystem {
   }
 
   public getActiveSession(): PedestrianEncounterSession | null {
-    return this.activeSession ? { ...this.activeSession } : null;
+    return this.activeSession
+      ? { ...this.activeSession, npcProfile: { ...this.activeSession.npcProfile } }
+      : null;
   }
 
   public dispose(): void {

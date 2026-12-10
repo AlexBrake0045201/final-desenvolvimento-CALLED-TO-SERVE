@@ -212,13 +212,51 @@ function lerpHex(hexA: number, hexB: number, t: number): number {
 export interface DayCycleDeps {
   scene: THREE.Scene;
   sunLight: THREE.DirectionalLight;
-  hemiLight: THREE.HemisphereLight;
-  skyFillLight: THREE.DirectionalLight;
-  sky: AtmosphericSkyHandle;
-  envSet: DayEnvironmentSet;
+  ambientLight?: THREE.AmbientLight | null;
+  hemiLight: THREE.HemisphereLight | null;
+  skyFillLight: THREE.DirectionalLight | null;
+  sky: AtmosphericSkyHandle | null;
+  envSet: DayEnvironmentSet | null;
   cineGradePass: CineGradePass | null;
   tracker: ResourceTracker;
   isMobile: boolean;
+}
+
+const DAY_CLOCK_STORAGE_KEY = 'cts_day_clock_hours_v1';
+
+function loadSavedClockHours(): number | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(DAY_CLOCK_STORAGE_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 7.5 && n <= 23.0) {
+      return n;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return null;
+}
+
+function saveClockHours(hours: number): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(DAY_CLOCK_STORAGE_KEY, hours.toFixed(3));
+    }
+  } catch {
+    // Ignore storage quota error
+  }
+}
+
+export function resetDayClockStorage(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(DAY_CLOCK_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 export class DayCycleController {
@@ -228,6 +266,7 @@ export class DayCycleController {
   private activeEnvPreset: EnvironmentPresetKey | null = null;
   private lastPeriodSync: DayPeriod = getGameCalendarState().currentPeriod;
   private lastFormattedMinute = -1;
+  private lastPersistedQuarterHour = -1;
 
   private readonly nightMaterials: NightWindowMaterialGroup = {
     glassMats: [],
@@ -255,7 +294,7 @@ export class DayCycleController {
 
   constructor(deps: DayCycleDeps) {
     this.deps = deps;
-    this.maxPooledLights = deps.isMobile ? 2 : 4;
+    this.maxPooledLights = deps.isMobile ? 0 : 4;
     this.bestLampIdx = new Array(this.maxPooledLights).fill(-1);
     this.bestLampDistSq = new Array(this.maxPooledLights).fill(Infinity);
 
@@ -271,8 +310,11 @@ export class DayCycleController {
       });
     }
 
-    // Sync initial time from calendar period
-    if (this.lastPeriodSync === 'tarde') {
+    // Sync initial time from saved clock hours or calendar period
+    const savedHours = loadSavedClockHours();
+    if (savedHours !== null) {
+      this.hours = savedHours;
+    } else if (this.lastPeriodSync === 'tarde') {
       this.hours = 15.75;
     } else {
       this.hours = 8.5;
@@ -344,6 +386,7 @@ export class DayCycleController {
     else if (phase === 'tarde') this.hours = 16.5;
     else if (phase === 'entardecer') this.hours = 18.15;
     else this.hours = 20.25;
+    saveClockHours(this.hours);
     this.syncCalendarIfNeeded();
     this.applyLighting(0, 0);
   }
@@ -354,6 +397,15 @@ export class DayCycleController {
     setGameCalendarDateTime(nextDate, 'manha');
     this.lastPeriodSync = 'manha';
     this.hours = 8.5;
+    saveClockHours(this.hours);
+    this.applyLighting(0, 0);
+  }
+
+  public resetToInitialMorning(): void {
+    this.lastPeriodSync = 'manha';
+    this.hours = 8.5;
+    saveClockHours(this.hours);
+    this.syncCalendarIfNeeded();
     this.applyLighting(0, 0);
   }
 
@@ -377,17 +429,31 @@ export class DayCycleController {
     return this.clockSnapshot;
   }
 
-  public update(dt: number, focusX: number, focusZ: number, pauseClock: boolean): DayClockSnapshot {
+  public update(
+    dt: number,
+    focusX: number,
+    focusZ: number,
+    pauseClock: boolean,
+    skipLightingUpdate = false
+  ): DayClockSnapshot {
     if (!pauseClock && this.speedMultiplier > 0) {
       // Base rate: 1.0x advances 1 in-game hour every 46 real seconds (12.5h = ~9.5 min full day)
       const rateHoursPerSec = (1 / 46) * this.speedMultiplier;
       // Gently slow progression late at night (after 21:30) so player has calm time to bike home
       const nightDamp = this.hours >= 21.5 ? 0.35 : 1.0;
       this.hours = Math.min(22.75, this.hours + dt * rateHoursPerSec * nightDamp);
+
+      const quarterIdx = Math.floor(this.hours * 4);
+      if (quarterIdx !== this.lastPersistedQuarterHour) {
+        this.lastPersistedQuarterHour = quarterIdx;
+        saveClockHours(this.hours);
+      }
     }
 
     this.syncCalendarIfNeeded();
-    this.applyLighting(focusX, focusZ);
+    if (!skipLightingUpdate) {
+      this.applyLighting(focusX, focusZ);
+    }
     return this.clockSnapshot;
   }
 
@@ -452,7 +518,17 @@ export class DayCycleController {
     const tempShift = THREE.MathUtils.lerp(k0.tempShift, k1.tempShift, t);
     const nightFactor = THREE.MathUtils.lerp(k0.nightFactor, k1.nightFactor, t);
 
-    const { scene, sunLight, hemiLight, skyFillLight, sky, envSet, cineGradePass } = this.deps;
+    const {
+      scene,
+      sunLight,
+      ambientLight,
+      hemiLight,
+      skyFillLight,
+      sky,
+      envSet,
+      cineGradePass,
+      isMobile,
+    } = this.deps;
 
     // Directional sun (or moonlight direction once sun sets below 3 deg)
     if (elDeg >= 2) {
@@ -468,14 +544,23 @@ export class DayCycleController {
     sunLight.target.position.set(focusX, 0, focusZ);
     sunLight.target.updateMatrixWorld();
     sunLight.color.setHex(sunColorHex);
-    sunLight.intensity = sunIntensity;
+    sunLight.intensity = isMobile ? sunIntensity * 0.78 : sunIntensity;
 
-    hemiLight.color.setHex(hemiSkyHex);
-    hemiLight.groundColor.setHex(hemiGroundHex);
-    hemiLight.intensity = hemiIntensity;
+    if (ambientLight) {
+      ambientLight.color.setHex(lerpHex(hemiSkyHex, sunColorHex, 0.35));
+      ambientLight.intensity = Math.max(0.42, hemiIntensity * 1.65);
+    }
 
-    skyFillLight.color.setHex(fillHex);
-    skyFillLight.intensity = fillIntensity;
+    if (hemiLight) {
+      hemiLight.color.setHex(hemiSkyHex);
+      hemiLight.groundColor.setHex(hemiGroundHex);
+      hemiLight.intensity = hemiIntensity;
+    }
+
+    if (skyFillLight) {
+      skyFillLight.color.setHex(fillHex);
+      skyFillLight.intensity = fillIntensity;
+    }
 
     if (scene.background instanceof THREE.Color) {
       scene.background.setHex(fogHex);
@@ -485,23 +570,29 @@ export class DayCycleController {
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.setHex(fogHex);
       scene.fog.density = fogDensity;
+    } else if (scene.fog instanceof THREE.Fog) {
+      scene.fog.color.setHex(fogHex);
     }
 
-    sky.setTimeLighting(tmpSunDir, zenithHex, midHex, horizonHex, fogHex, sunColorHex, nightFactor);
+    sky?.setTimeLighting(tmpSunDir, zenithHex, midHex, horizonHex, fogHex, sunColorHex, nightFactor);
     updateSharedVegetationSun(this.deps.tracker, tmpSunDir, sunColorHex);
 
-    // Swap pre-baked PMREM preset cleanly across broad phases
-    let nextEnvPreset: EnvironmentPresetKey = 'golden';
-    if (nightFactor >= 0.55) nextEnvPreset = 'night';
-    else if (h < 10.75) nextEnvPreset = 'morning';
-    else if (h < 14.75) nextEnvPreset = 'noon';
-    else nextEnvPreset = 'golden';
+    if (envSet) {
+      // Swap pre-baked PMREM preset cleanly across broad phases (PC / high tier)
+      let nextEnvPreset: EnvironmentPresetKey = 'golden';
+      if (nightFactor >= 0.55) nextEnvPreset = 'night';
+      else if (h < 10.75) nextEnvPreset = 'morning';
+      else if (h < 14.75) nextEnvPreset = 'noon';
+      else nextEnvPreset = 'golden';
 
-    if (this.activeEnvPreset !== nextEnvPreset) {
-      this.activeEnvPreset = nextEnvPreset;
-      scene.environment = envSet[nextEnvPreset].texture;
+      if (this.activeEnvPreset !== nextEnvPreset) {
+        this.activeEnvPreset = nextEnvPreset;
+        scene.environment = envSet[nextEnvPreset].texture;
+      }
+      scene.environmentIntensity = envIntensity;
+    } else {
+      scene.environment = null;
     }
-    scene.environmentIntensity = envIntensity;
 
     if (cineGradePass) {
       cineGradePass.updateLightingGrade(exposure, bloom, tempShift, nightFactor);

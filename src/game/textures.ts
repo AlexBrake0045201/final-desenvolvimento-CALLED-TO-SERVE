@@ -4,7 +4,7 @@ function createCanvas(width: number, height: number): [HTMLCanvasElement, Canvas
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   return [canvas, ctx];
 }
 
@@ -583,9 +583,12 @@ function enhanceIrisAndEyeRegion(
 export function bakePlayerPbrAtlases(
   baseImage: CanvasImageSource,
   baseNormalImage: CanvasImageSource | null,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  texSize = 1024
 ): PlayerPbrAtlasSet {
-  const size = 1024;
+  const size = texSize <= 512 ? 512 : 1024;
+  const scale = size / 1024;
+  const invScale = 1 / scale;
   const aniso = Math.min(maxAnisotropy || 1, 8);
   const rand = mulberry32(2026);
 
@@ -606,9 +609,9 @@ export function bakePlayerPbrAtlases(
 
   // Neutral shirt normal base first to erase hoodie/logo bumps cleanly
   normalCtx.fillStyle = 'rgb(128, 128, 255)';
-  normalCtx.fillRect(0, 512, 512, 512);
+  normalCtx.fillRect(0, 512 * scale, 512 * scale, 512 * scale);
   // Smooth cornea normal on eyes
-  normalCtx.fillRect(768, 0, 256, 256);
+  normalCtx.fillRect(768 * scale, 0, 256 * scale, 256 * scale);
 
   // Base roughness & clearcoat & sheen zones
   roughCtx.fillStyle = 'rgb(148, 148, 148)'; // 0.58 skin default
@@ -629,9 +632,11 @@ export function bakePlayerPbrAtlases(
   const sheenData = sheenCtx.getImageData(0, 0, size, size);
   const sD = sheenData.data;
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
+  for (let py = 0; py < size; py++) {
+    const y = py * invScale;
+    for (let px = 0; px < size; px++) {
+      const x = px * invScale;
+      const idx = (py * size + px) * 4;
       const r = aD[idx];
       const g = aD[idx + 1];
       const b = aD[idx + 2];
@@ -660,15 +665,15 @@ export function bakePlayerPbrAtlases(
         const isBackTorsoPanel = x >= 285 && x <= 475 && y >= 725 && y <= 975;
         const rawFold = THREE.MathUtils.clamp((lum - 16) / 48, 0.84, 1.0);
         const foldFactor = isFrontChestPanel || isBackTorsoPanel ? 0.96 : rawFold;
-        const weave = ((x & 1) ^ (y & 1)) === 0 ? 3 : -3;
+        const weave = ((px & 1) ^ (py & 1)) === 0 ? 3 : -3;
         const shade = Math.round(224 * (0.88 + 0.12 * foldFactor)) + weave;
         aD[idx] = THREE.MathUtils.clamp(shade, 172, 228);
         aD[idx + 1] = THREE.MathUtils.clamp(shade, 172, 228);
         aD[idx + 2] = THREE.MathUtils.clamp(shade + 2, 174, 231);
 
         // Cotton weave micro-normals
-        const nx = 128 + (((x & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
-        const ny = 128 + (((y & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
+        const nx = 128 + (((px & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
+        const ny = 128 + (((py & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
         nD[idx] = nx;
         nD[idx + 1] = ny;
         nD[idx + 2] = 255;
@@ -681,7 +686,7 @@ export function bakePlayerPbrAtlases(
         sD[idx + 2] = 228;
       } else if (x >= 512 && x < 768 && y < 256) {
         // DRESS TROUSERS (tailored dark charcoal-navy twill with pressed crease & fold shading)
-        const twill = ((x + y) % 4 < 2 ? 2 : -2);
+        const twill = ((px + py) % 4 < 2 ? 2 : -2);
         const creaseDistA = Math.abs(x - 576);
         const creaseDistB = Math.abs(x - 704);
         const creasePinch = Math.max(
@@ -762,12 +767,12 @@ export function bakePlayerPbrAtlases(
   sheenCtx.putImageData(sheenData, 0, 0);
 
   // Enhance player's rich warm-brown iris details cleanly inside [768..1024, 0..256]
-  enhanceIrisAndEyeRegion(albedoCtx, 768, 0, 256, '#5c3c24', '#2c1b0f');
+  enhanceIrisAndEyeRegion(albedoCtx, 768 * scale, 0, 256 * scale, '#5c3c24', '#2c1b0f');
 
   // Clean shirt base under the 3D accessories (zero 2D tie/collar/placket lines)
-  drawCleanTailoredShirtBase(albedoCtx, 135, 749, 1.0);
+  drawCleanTailoredShirtBase(albedoCtx, 135 * scale, 749 * scale, scale);
   albedoCtx.fillStyle = '#181412';
-  albedoCtx.fillRect(285, 982, 195, 16);
+  albedoCtx.fillRect(285 * scale, 982 * scale, 195 * scale, 16 * scale);
 
   const makeTex = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
     const t = new THREE.CanvasTexture(canvas);
@@ -909,9 +914,12 @@ export function bakeCompanionEyeTexture(
  */
 export function bakeCompanionShirtPbr(
   baseImage: CanvasImageSource,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  texSize = 1024
 ): CompanionPartPbrMaps {
-  const size = 1024;
+  const size = texSize <= 512 ? 512 : 1024;
+  const scale = size / 1024;
+  const invScale = 1 / scale;
   const aniso = Math.min(maxAnisotropy || 1, 8);
   const rand = mulberry32(5510);
 
@@ -927,22 +935,24 @@ export function bakeCompanionShirtPbr(
   const nData = nctx.getImageData(0, 0, size, size);
   const nD = nData.data;
 
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
+  for (let py = 0; py < size; py++) {
+    const y = py * invScale;
+    for (let px = 0; px < size; px++) {
+      const x = px * invScale;
+      const idx = (py * size + px) * 4;
       const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
       const isFrontChestPanel = x >= 90 && x <= 470 && y >= 430 && y <= 935;
       const isBackTorsoPanel = x >= 565 && x <= 955 && y >= 430 && y <= 935;
       const rawFold = THREE.MathUtils.clamp((lum - 16) / 48, 0.84, 1.0);
       const foldFactor = isFrontChestPanel || isBackTorsoPanel ? 0.96 : rawFold;
-      const weave = (((x >> 1) & 1) ^ ((y >> 1) & 1)) === 0 ? 3 : -3;
+      const weave = (((px >> 1) & 1) ^ ((py >> 1) & 1)) === 0 ? 3 : -3;
       const shade = Math.round(224 * (0.88 + 0.12 * foldFactor)) + weave;
       data[idx] = THREE.MathUtils.clamp(shade, 172, 228);
       data[idx + 1] = THREE.MathUtils.clamp(shade, 172, 228);
       data[idx + 2] = THREE.MathUtils.clamp(shade + 2, 174, 231);
 
-      nD[idx] = 128 + (((x & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
-      nD[idx + 1] = 128 + (((y & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
+      nD[idx] = 128 + (((px & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
+      nD[idx + 1] = 128 + (((py & 1) === 0 ? 5 : -5) + Math.round((rand() - 0.5) * 4));
       nD[idx + 2] = 255;
     }
   }
@@ -950,9 +960,9 @@ export function bakeCompanionShirtPbr(
   nctx.putImageData(nData, 0, 0);
 
   // Clean tailored base centered at (271, 475) + back belt
-  drawCleanTailoredShirtBase(ctx, 271, 475, 2.0);
+  drawCleanTailoredShirtBase(ctx, 271 * scale, 475 * scale, 2.0 * scale);
   ctx.fillStyle = '#181412';
-  ctx.fillRect(560, 940, 410, 32);
+  ctx.fillRect(560 * scale, 940 * scale, 410 * scale, 32 * scale);
 
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;

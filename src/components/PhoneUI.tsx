@@ -3,6 +3,7 @@ import {
   Award,
   Battery,
   Bell,
+  Bike,
   Calendar,
   ChevronLeft,
   Clock,
@@ -55,6 +56,7 @@ import {
   DoorTarget,
   MinimapSnapshot,
   MissionMapMarker,
+  SceneMode,
   WorldColliders,
 } from '../game/types';
 
@@ -76,11 +78,14 @@ interface PhoneUIProps {
   colliders?: WorldColliders | null;
   snapshot?: MinimapSnapshot;
   chapelDoor?: DoorTarget | null;
+  sceneMode?: SceneMode;
+  isRidingBike?: boolean;
   pushNotification: PhonePushNotification | null;
   onDismissNotification: () => void;
   onClose: () => void;
   onNotifyToast?: (msg: string) => void;
   onResetMission?: () => void;
+  onSummonBicycles?: () => void;
 }
 
 function statusMeta(status: ResolvedAppointment['effectiveStatus']): {
@@ -103,11 +108,14 @@ export function PhoneUI({
   colliders = null,
   snapshot,
   chapelDoor = null,
+  sceneMode = 'outdoor',
+  isRidingBike = false,
   pushNotification,
   onDismissNotification,
   onClose,
   onNotifyToast,
   onResetMission,
+  onSummonBicycles,
 }: PhoneUIProps) {
   const [activeApp, setActiveApp] = useState<PhoneAppId>(initialApp);
   const [calendar, setCalendar] = useState(() => getGameCalendarState());
@@ -312,10 +320,24 @@ export function PhoneUI({
     const toX = (wx: number) => ((wx - minX) / worldSpanX) * size;
     const toY = (wz: number) => ((wz - minZ) / worldSpanZ) * size;
 
-    // Active GPS line preview
-    if (activeGps) {
+    // Active orthogonal street-aligned GPS route preview
+    if (snapshot?.gpsRoute && snapshot.gpsRoute.length >= 2) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(253, 224, 71, 0.75)';
+      ctx.strokeStyle = snapshot.gpsIsBaptism ? '#fbbf24' : '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(toX(snapshot.gpsRoute[0].x), toY(snapshot.gpsRoute[0].z));
+      for (let i = 1; i < snapshot.gpsRoute.length; i++) {
+        ctx.lineTo(toX(snapshot.gpsRoute[i].x), toY(snapshot.gpsRoute[i].z));
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else if (activeGps) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -899,6 +921,18 @@ export function PhoneUI({
                 </div>
               </div>
             </div>
+
+            {/* Quick Action: Call Both Bicycles when outdoors on foot */}
+            {sceneMode === 'outdoor' && !isRidingBike && onSummonBicycles && (
+              <button
+                type="button"
+                onClick={onSummonBicycles}
+                className="w-full min-h-[38px] rounded-xl border border-[#e8c678]/45 bg-[#e8c678]/12 hover:bg-[#e8c678]/20 text-xs font-semibold text-[#f4efe4] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Bike className="h-4 w-4 text-[#e8c678]" />
+                <span>Chamar Bicicletas (B)</span>
+              </button>
+            )}
 
             {/* Discreet Mission Progress Reset */}
             {onResetMission && (

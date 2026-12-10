@@ -129,6 +129,23 @@ export function Minimap({ colliders, snapshot, size = 168 }: MinimapProps) {
       }
     }
 
+    // Orthogonal street-aligned GPS route polyline in world space
+    if (snapshot.gpsRoute && snapshot.gpsRoute.length >= 2) {
+      ctx.save();
+      ctx.strokeStyle = snapshot.gpsIsBaptism ? '#fbbf24' : '#38bdf8';
+      ctx.lineWidth = grid ? 1.55 : 1.25;
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      ctx.setLineDash([2.6, 2.0]);
+      ctx.beginPath();
+      ctx.moveTo(snapshot.gpsRoute[0].x, snapshot.gpsRoute[0].z);
+      for (let i = 1; i < snapshot.gpsRoute.length; i++) {
+        ctx.lineTo(snapshot.gpsRoute[i].x, snapshot.gpsRoute[i].z);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Mission house & return-visit markers in world space
     if (snapshot.missionMarkers && snapshot.missionMarkers.length > 0) {
       const mRadius = grid ? 1.95 : 1.55;

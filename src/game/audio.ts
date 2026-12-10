@@ -529,6 +529,40 @@ export class ProceduralAudio {
     }
   }
 
+  public playBikeBellSound(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    if (this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => {});
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const rings = [0, 0.105];
+    for (const offset of rings) {
+      const t0 = now + offset;
+      const partials: Array<[number, number, number]> = [
+        [2140, 0.085, 0.28],
+        [3215, 0.042, 0.20],
+        [4390, 0.018, 0.12],
+      ];
+      for (const [freq, amp, dur] of partials) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t0);
+
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.exponentialRampToValueAtTime(amp, t0 + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+        osc.connect(gain);
+        gain.connect(this.masterGain);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      }
+    }
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

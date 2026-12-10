@@ -54,6 +54,7 @@ export interface SpatialWorldGrid {
   surfaceGrid?: Uint8Array;
   preservedBlocked?: Uint8Array;
   preservedMaxHeight?: Float32Array;
+  obstacleTopY?: Float32Array;
 }
 
 export interface WorldColliders {
@@ -118,6 +119,8 @@ export interface MinimapSnapshot {
   isRidingBike?: boolean;
   dayClock?: DayClockSnapshot;
   missionMarkers?: readonly MissionMapMarker[];
+  gpsRoute?: ReadonlyArray<{ x: number; z: number }>;
+  gpsIsBaptism?: boolean;
 }
 
 export interface DoorTarget {

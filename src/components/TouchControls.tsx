@@ -43,6 +43,8 @@ interface TouchControlsProps {
   onFocusZoomChange: (active: boolean) => void;
   onDroneVerticalChange: (v: number) => void;
   onMentalPrayer: () => void;
+  onJump?: () => void;
+  onSummonBikes?: () => void;
 }
 
 interface StickVisualState {
@@ -78,6 +80,8 @@ export function TouchControls({
   onFocusZoomChange,
   onDroneVerticalChange,
   onMentalPrayer,
+  onJump,
+  onSummonBikes,
 }: TouchControlsProps) {
   const leftZoneRef = useRef<HTMLDivElement | null>(null);
   const joystickPointerIdRef = useRef<number | null>(null);
@@ -376,8 +380,23 @@ export function TouchControls({
           onPointerDown={(e) => e.stopPropagation()}
           className="pointer-events-auto absolute right-4 bottom-4 z-20 flex items-end gap-2.5 touch-none"
         >
-          {/* Utility column: Camera Perspective, Hold-to-Zoom Focus, and Brake when riding */}
+          {/* Utility column: Call Bikes, Brake, Camera Perspective, Hold-to-Zoom Focus, and Jump/Hop */}
           <div className="flex flex-col items-center gap-2">
+            {sceneMode === 'outdoor' && !isRidingBike && onSummonBikes && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onSummonBikes}
+                aria-label="Chamar bicicletas"
+                className="flex flex-col h-11 w-11 items-center justify-center rounded-full border border-[#e8c678]/55 bg-[#12161d]/82 text-[#e8c678] transition-transform active:scale-95 shadow-lg"
+              >
+                <Bike className="w-4 h-4" />
+                <span className="mt-0.5 text-[8px] font-semibold uppercase tracking-wide">
+                  Bikes
+                </span>
+              </button>
+            )}
+
             {isRidingBike && (
               <button
                 type="button"
@@ -485,6 +504,23 @@ export function TouchControls({
                 Foco
               </span>
             </button>
+
+            {onJump && (
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onJump();
+                }}
+                aria-label={isRidingBike ? 'Pular com a bicicleta' : 'Pular'}
+                className="flex flex-col h-11 w-11 items-center justify-center rounded-full border border-white/24 bg-[#12161d]/80 text-[#f4efe4] transition-transform active:scale-95 active:border-[#e8c678] shadow-lg"
+              >
+                <ArrowUp className="w-4 h-4 text-[#e8c678]" />
+                <span className="mt-0.5 text-[8px] font-semibold uppercase tracking-wide">
+                  Pular
+                </span>
+              </button>
+            )}
           </div>
 
           {/* Secondary column: Large Mental Prayer button + Bicycle mount/dismount */}

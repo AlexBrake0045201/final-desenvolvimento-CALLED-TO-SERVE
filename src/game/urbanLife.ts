@@ -285,6 +285,7 @@ function stampBlockedBox(
       const cid = gz * grid.cols + gx;
       grid.blocked[cid] = 1;
       if (height > grid.maxHeight[cid]) grid.maxHeight[cid] = height;
+      if (grid.obstacleTopY && height > grid.obstacleTopY[cid]) grid.obstacleTopY[cid] = height;
     }
   }
 }
@@ -334,6 +335,7 @@ function stampBlockedCircle(
         const cid = gz * grid.cols + gx;
         grid.blocked[cid] = 1;
         if (blocksCamera && height > grid.maxHeight[cid]) grid.maxHeight[cid] = height;
+        if (grid.obstacleTopY && height > grid.obstacleTopY[cid]) grid.obstacleTopY[cid] = height;
       }
     }
   }
@@ -1325,7 +1327,7 @@ export function buildUrbanEnhancements(params: {
     soil.translate(pl.x, gy + 0.09, pl.z);
     planterSoilGeos.push(soil);
 
-    stampBlockedBox(grid, pl.x - pl.w * 0.5, pl.x + pl.w * 0.5, pl.z - pl.d * 0.5, pl.z + pl.d * 0.5, gy + 0.8);
+    stampBlockedBox(grid, pl.x - pl.w * 0.5, pl.x + pl.w * 0.5, pl.z - pl.d * 0.5, pl.z + pl.d * 0.5, gy + 0.26);
 
     for (const [ox, oz, sc] of [
       [-0.45, -0.35, 0.72],

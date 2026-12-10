@@ -142,6 +142,13 @@ const CAR_MATS = new Set([
   'Wheel rims, alloy',
 ]);
 
+const CAR_HIDE_MATS = new Set([
+  ...CAR_MATS,
+  'Headlights',
+  'Tail lights',
+  'Number plates, blank',
+]);
+
 const PLOT3_PILOT_LOT_STRIP_MATS = new Set([
   'Hedges',
   'Garden fences, stained timber',
@@ -1473,6 +1480,8 @@ function ensureWorldBoxUvsForMesh(
 function extractParkedCarShadows(
   carGrid: Uint8Array,
   groundY: Float32Array,
+  curbGrid: Uint8Array,
+  surfaceGrid: Uint8Array,
   minX: number,
   minZ: number,
   cellSize: number,
@@ -1570,7 +1579,41 @@ function extractParkedCarShadows(
     const longIsU = spanU >= spanV;
     const rawLen = longIsU ? spanU : spanV;
     const rawWid = longIsU ? spanV : spanU;
-    const yaw = longIsU ? Math.atan2(cosA, sinA) : Math.atan2(-sinA, cosA);
+    let yaw = longIsU ? Math.atan2(cosA, sinA) : Math.atan2(-sinA, cosA);
+
+    // Snap yaw near cardinal axes if within 8 degrees so parked cars stay parallel to curbs
+    const cardinalSnap = Math.round(yaw / (Math.PI * 0.5)) * (Math.PI * 0.5);
+    if (Math.abs(yaw - cardinalSnap) < 0.14) yaw = cardinalSnap;
+
+    // Orient parked car with street yellow centerline on its LEFT (right-hand side parking)
+    const dirX0 = Math.sin(yaw);
+    const dirZ0 = Math.cos(yaw);
+    const leftX = dirZ0;
+    const leftZ = -dirX0;
+    let leftYellowScore = 0;
+    let rightYellowScore = 0;
+    let leftSidewalkScore = 0;
+    let rightSidewalkScore = 0;
+    for (let d = 1.5; d <= 9.5; d += 0.5) {
+      const lGx = Math.floor((cx + leftX * d - minX) / cellSize);
+      const lGz = Math.floor((cz + leftZ * d - minZ) / cellSize);
+      if (lGx >= 0 && lGx < cols && lGz >= 0 && lGz < rows) {
+        const lCid = lGz * cols + lGx;
+        if (curbGrid[lCid] === 1 && surfaceGrid[lCid] === 3) leftYellowScore += 10 - d;
+        if (curbGrid[lCid] === 2) leftSidewalkScore += 10 - d;
+      }
+      const rGx = Math.floor((cx - leftX * d - minX) / cellSize);
+      const rGz = Math.floor((cz - leftZ * d - minZ) / cellSize);
+      if (rGx >= 0 && rGx < cols && rGz >= 0 && rGz < rows) {
+        const rCid = rGz * cols + rGx;
+        if (curbGrid[rCid] === 1 && surfaceGrid[rCid] === 3) rightYellowScore += 10 - d;
+        if (curbGrid[rCid] === 2) rightSidewalkScore += 10 - d;
+      }
+    }
+    if (rightYellowScore > leftYellowScore + 0.5 || (leftYellowScore === 0 && rightYellowScore === 0 && leftSidewalkScore > rightSidewalkScore + 1.0)) {
+      yaw += Math.PI;
+    }
+
     const dirX = Math.sin(yaw);
     const dirZ = Math.cos(yaw);
 
@@ -1784,6 +1827,7 @@ export async function loadExternalSaoPauloMap(
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const matName = mat?.name || '';
     const isOriginalTreeMesh = matName === 'Tree bark' || FOLIAGE_MATS.has(matName);
+    const isOriginalCarMesh = CAR_HIDE_MATS.has(matName);
 
     if (matName === 'Tree bark') {
       extractGroundedTreeTrunks(mesh, mesh.name.startsWith('Streets'), treeAnchors);
@@ -1807,10 +1851,10 @@ export async function loadExternalSaoPauloMap(
     }
 
     mesh.frustumCulled = true;
-    mesh.receiveShadow = !mobileLite && !isOriginalTreeMesh;
-    mesh.castShadow = !mobileLite && !isOriginalTreeMesh && !NO_SHADOW_CAST_MATS.has(matName);
-    if (isOriginalTreeMesh) {
-      // Replaced visually by organic multi-species instanced trees after spatial rasterization
+    mesh.receiveShadow = !mobileLite && !isOriginalTreeMesh && !isOriginalCarMesh;
+    mesh.castShadow = !mobileLite && !isOriginalTreeMesh && !isOriginalCarMesh && !NO_SHADOW_CAST_MATS.has(matName);
+    if (isOriginalTreeMesh || isOriginalCarMesh) {
+      // Replaced visually by organic instanced trees and detailed multi-color .glb cars after spatial rasterization
       mesh.visible = false;
     }
 
@@ -2121,6 +2165,7 @@ float gsNoise(vec2 p) {
   const curbGrid = new Uint8Array(totalCells); // 1: asphalt/kerb/gutter, 2: sidewalk paving/ramps, 3: playground/court
   const carGrid = new Uint8Array(totalCells); // 1: parked car footprint
   const curbMaxY = new Float32Array(totalCells).fill(-999);
+  const obstacleTopY = new Float32Array(totalCells).fill(-999);
   const segThreshSq = (cellSize * 0.52) ** 2;
 
   rawScene.traverse((obj) => {
@@ -2256,6 +2301,7 @@ float gsNoise(vec2 p) {
           if (blocksWalk) {
             blocked[cid] = 1;
             if (!isStrippableDetached) preservedBlocked[cid] = 1;
+            if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
           }
           if (marksCar) carGrid[cid] = 1;
           if (blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
@@ -2281,6 +2327,7 @@ float gsNoise(vec2 p) {
                 if (blocksWalk) {
                   blocked[cid] = 1;
                   if (!isStrippableDetached) preservedBlocked[cid] = 1;
+                  if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
                 }
                 if (marksCar) carGrid[cid] = 1;
                 if (blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
@@ -2329,11 +2376,19 @@ float gsNoise(vec2 p) {
     rows
   );
 
-  // Fill any microscopic sub-cell seam gaps in groundY with asphalt default 0.25
+  // Fill any microscopic sub-cell seam gaps in groundY with asphalt default 0.25,
+  // and unlock low ground-level trims / curbs <= 0.35m for smooth step-up movement
   for (let i = 0; i < totalCells; i++) {
     if (groundY[i] < -100) {
       groundY[i] = 0.25;
       radarGround[i] = 1;
+    }
+    if (blocked[i] === 1 && carGrid[i] === 0 && obstacleTopY[i] > -100 && obstacleTopY[i] - groundY[i] <= 0.35) {
+      blocked[i] = 0;
+      preservedBlocked[i] = 0;
+      if (obstacleTopY[i] > groundY[i]) {
+        groundY[i] = obstacleTopY[i];
+      }
     }
   }
 
@@ -2384,6 +2439,7 @@ float gsNoise(vec2 p) {
     surfaceGrid: radarGround,
     preservedBlocked,
     preservedMaxHeight,
+    obstacleTopY,
   };
 
   const colliders: WorldColliders = {
@@ -2415,6 +2471,8 @@ float gsNoise(vec2 p) {
   const parkedCarShadows = extractParkedCarShadows(
     carGrid,
     groundY,
+    curbGrid,
+    radarGround,
     minX,
     minZ,
     cellSize,

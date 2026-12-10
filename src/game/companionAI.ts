@@ -16,13 +16,14 @@ function probeClearance(
   dirX: number,
   dirZ: number,
   maxDist: number,
-  world: WorldColliders
+  world: WorldColliders,
+  actorY?: number
 ): number {
   const steps = 6;
   const pad = ACTOR_RADIUS + 0.14;
   for (let s = 1; s <= steps; s++) {
     const t = (s / steps) * maxDist;
-    if (isPointBlocked(ox + dirX * t, oz + dirZ * t, pad, world)) {
+    if (isPointBlocked(ox + dirX * t, oz + dirZ * t, pad, world, actorY)) {
       return (s - 1) / steps;
     }
   }
@@ -52,13 +53,21 @@ export class CompanionController {
   private laggedPlayerYaw = 0;
   private laggedPlayerSpeed = 0;
   private lagInitialized = false;
+  private pendingJumpTimer = -1;
   private readonly collisionScratch = { x: 0, z: 0 };
   private readonly playerPosScratch = new THREE.Vector3();
+
+  public scheduleJump(delaySec = 0.15 + Math.random() * 0.1): void {
+    if (this.pendingJumpTimer < 0) {
+      this.pendingJumpTimer = delaySec;
+    }
+  }
 
   public initWorld(world: WorldColliders): void {
     this.navGrid = new NavGrid2D(world, ACTOR_RADIUS + 0.14);
     this.waypoints = [];
     this.lagInitialized = false;
+    this.pendingJumpTimer = -1;
   }
 
   public update(
@@ -102,7 +111,8 @@ export class CompanionController {
         companion.z + companion.vz * dt,
         ACTOR_RADIUS,
         world,
-        this.collisionScratch
+        this.collisionScratch,
+        companion.y
       );
       companion.x = nextPos.x;
       companion.z = nextPos.z;
@@ -159,8 +169,8 @@ export class CompanionController {
     const leftSlotX = this.laggedPlayerX - rightX * 1.15 - fwdX * 0.85;
     const leftSlotZ = this.laggedPlayerZ - rightZ * 1.15 - fwdZ * 0.85;
 
-    const rightBlocked = isPointBlocked(rightSlotX, rightSlotZ, ACTOR_RADIUS + 0.16, world);
-    const leftBlocked = isPointBlocked(leftSlotX, leftSlotZ, ACTOR_RADIUS + 0.16, world);
+    const rightBlocked = isPointBlocked(rightSlotX, rightSlotZ, ACTOR_RADIUS + 0.16, world, companion.y);
+    const leftBlocked = isPointBlocked(leftSlotX, leftSlotZ, ACTOR_RADIUS + 0.16, world, companion.y);
 
     if (this.sidePreference === 1 && rightBlocked && !leftBlocked) {
       this.sidePreference = -1;
@@ -256,7 +266,7 @@ export class CompanionController {
         const ang = goalAngle + WHISKER_ANGLES[i];
         const dx = Math.sin(ang);
         const dz = Math.cos(ang);
-        const clearance = probeClearance(companion.x, companion.z, dx, dz, probeDist, world);
+        const clearance = probeClearance(companion.x, companion.z, dx, dz, probeDist, world, companion.y);
         const goalAlign = dx * goalDirX + dz * goalDirZ;
         const momentumAlign = dx * this.currentHeadingX + dz * this.currentHeadingZ;
 
@@ -300,12 +310,21 @@ export class CompanionController {
     const prevX = companion.x;
     const prevZ = companion.z;
 
+    if (this.pendingJumpTimer >= 0) {
+      this.pendingJumpTimer -= dt;
+      if (this.pendingJumpTimer <= 0) {
+        this.pendingJumpTimer = -1;
+        companion.triggerJump(5.1);
+      }
+    }
+
     const nextPos = resolveHorizontalCollisions(
       companion.x + companion.vx * dt,
       companion.z + companion.vz * dt,
       ACTOR_RADIUS,
       world,
-      this.collisionScratch
+      this.collisionScratch,
+      companion.y
     );
     companion.x = nextPos.x;
     companion.z = nextPos.z;

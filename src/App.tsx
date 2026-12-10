@@ -990,6 +990,17 @@ export default function App() {
     engineRef.current?.setTouchFocusZoom(active);
   }, []);
 
+  const handleJump = useCallback(() => {
+    engineRef.current?.triggerJump();
+  }, []);
+
+  const handleSummonBicycles = useCallback(() => {
+    const ok = engineRef.current?.summonBicycles();
+    if (ok) {
+      showToast('Bicicletas trazidas até a dupla!');
+    }
+  }, [showToast]);
+
   const handleTouchInteract = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -1391,6 +1402,8 @@ export default function App() {
             onFocusZoomChange={handleTouchFocusZoom}
             onDroneVerticalChange={handleTouchDroneVertical}
             onMentalPrayer={handleTriggerMentalPrayer}
+            onJump={handleJump}
+            onSummonBikes={handleSummonBicycles}
           />
         )}
 
@@ -1450,6 +1463,17 @@ export default function App() {
               <Camera className="w-3.5 h-3.5 text-[#e8c678]" />
               <span>Foto (F6)</span>
             </button>
+            {sceneMode === 'outdoor' && !bikeUi.isRidingBike && (
+              <button
+                type="button"
+                onClick={handleSummonBicycles}
+                aria-label="Chamar bicicletas"
+                className="flex items-center gap-1.5 rounded-md bg-[#12161d]/88 border border-[#e8c678]/35 px-2.5 py-1 text-[11px] font-medium text-[#f4efe4] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Bike className="w-3.5 h-3.5 text-[#e8c678]" />
+                <span>Chamar Bikes (B)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleMute}
@@ -1559,7 +1583,11 @@ export default function App() {
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
-                    <strong className="text-[#e8c678] font-semibold">Espaço</strong> Frear
+                    <strong className="text-[#e8c678] font-semibold">Espaço</strong> Bunny Hop
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-[#e8c678] font-semibold">S</strong> Frear
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
@@ -1598,6 +1626,14 @@ export default function App() {
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
                     <strong className="text-[#e8c678] font-semibold">Shift</strong> Correr
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-[#e8c678] font-semibold">Espaço</strong> Pular
+                  </span>
+                  <span aria-hidden="true" className="text-white/25">·</span>
+                  <span className="whitespace-nowrap">
+                    <strong className="text-[#e8c678] font-semibold">B</strong> Chamar Bikes
                   </span>
                   <span aria-hidden="true" className="text-white/25">·</span>
                   <span className="whitespace-nowrap">
@@ -2035,11 +2071,14 @@ export default function App() {
             colliders={colliders}
             snapshot={snapshot}
             chapelDoor={chapelDoor}
+            sceneMode={sceneMode}
+            isRidingBike={bikeUi.isRidingBike}
             pushNotification={pushNotification}
             onDismissNotification={() => setPushNotification(null)}
             onClose={() => setIsPhoneOpen(false)}
             onNotifyToast={(msg) => showToast(msg)}
             onResetMission={handleResetMission}
+            onSummonBicycles={handleSummonBicycles}
           />
         )}
 

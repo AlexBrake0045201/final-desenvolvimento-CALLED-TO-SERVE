@@ -3,13 +3,27 @@ import { MissionaryActor } from './character';
 import { WorldColliders } from './types';
 
 export const ACTOR_RADIUS = 0.34;
-export const GRAVITY = 24.0;
+export const GRAVITY = 18.0;
+export const STEP_UP_HEIGHT = 0.35;
+export const JUMP_VELOCITY = 5.1;
+
+function isCellLowStepObstacle(
+  grid: NonNullable<WorldColliders['spatialGrid']>,
+  cid: number,
+  actorY?: number
+): boolean {
+  if (actorY === undefined) return false;
+  if (grid.carGrid?.[cid]) return false;
+  const topY = grid.obstacleTopY ? grid.obstacleTopY[cid] : grid.maxHeight[cid];
+  return topY > -100 && topY <= actorY + STEP_UP_HEIGHT;
+}
 
 export function isPointBlocked(
   x: number,
   z: number,
   pad: number,
-  world: WorldColliders
+  world: WorldColliders,
+  actorY?: number
 ): boolean {
   if (
     x < world.worldBounds.minX + pad ||
@@ -34,7 +48,9 @@ export function isPointBlocked(
       const closestZ = Math.max(cellMinZ, Math.min(z, cellMaxZ));
       const dz = z - closestZ;
       for (let gx = gx0; gx <= gx1; gx++) {
-        if (!grid.blocked[gz * grid.cols + gx]) continue;
+        const cid = gz * grid.cols + gx;
+        if (!grid.blocked[cid]) continue;
+        if (isCellLowStepObstacle(grid, cid, actorY)) continue;
         const cellMinX = grid.minX + gx * grid.cellSize;
         const cellMaxX = cellMinX + grid.cellSize;
         const closestX = Math.max(cellMinX, Math.min(x, cellMaxX));
@@ -49,12 +65,14 @@ export function isPointBlocked(
 
   for (let i = 0; i < world.aabbs.length; i++) {
     const b = world.aabbs[i];
+    if (actorY !== undefined && b.maxY <= actorY + STEP_UP_HEIGHT) continue;
     if (x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad) {
       return true;
     }
   }
   for (let i = 0; i < world.circles.length; i++) {
     const c = world.circles[i];
+    if (actorY !== undefined && c.maxY <= actorY + STEP_UP_HEIGHT) continue;
     const r = c.radius + pad;
     const dx = x - c.x;
     const dz = z - c.z;
@@ -65,14 +83,16 @@ export function isPointBlocked(
 
 /**
  * Resolves circle vs AABB/grid and circle vs circle horizontal collisions,
- * keeping characters sliding smoothly along walls, curbs, cars, poles, and trees.
+ * keeping characters sliding smoothly along walls, curbs, cars, poles, and trees,
+ * while automatically allowing step-up over low curbs/obstacles <= 0.35m.
  */
 export function resolveHorizontalCollisions(
   x: number,
   z: number,
   radius: number,
   world: WorldColliders,
-  out?: { x: number; z: number }
+  out?: { x: number; z: number },
+  actorY?: number
 ): { x: number; z: number } {
   let px = THREE.MathUtils.clamp(
     x,
@@ -88,7 +108,7 @@ export function resolveHorizontalCollisions(
   const grid = world.spatialGrid;
   if (grid) {
     const rSq = radius * radius;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       const gx0 = Math.max(0, Math.floor((px - radius - grid.minX) / grid.cellSize));
       const gx1 = Math.min(grid.cols - 1, Math.floor((px + radius - grid.minX) / grid.cellSize));
       const gz0 = Math.max(0, Math.floor((pz - radius - grid.minZ) / grid.cellSize));
@@ -98,7 +118,10 @@ export function resolveHorizontalCollisions(
         const minZ = grid.minZ + gz * grid.cellSize;
         const maxZ = minZ + grid.cellSize;
         for (let gx = gx0; gx <= gx1; gx++) {
-          if (!grid.blocked[gz * grid.cols + gx]) continue;
+          const cid = gz * grid.cols + gx;
+          if (!grid.blocked[cid]) continue;
+          if (isCellLowStepObstacle(grid, cid, actorY)) continue;
+
           const minX = grid.minX + gx * grid.cellSize;
           const maxX = minX + grid.cellSize;
 
@@ -136,10 +159,11 @@ export function resolveHorizontalCollisions(
     return res;
   }
 
-  // Two passes stabilize corner intersections between adjacent walls/buildings
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < world.aabbs.length; i++) {
       const box = world.aabbs[i];
+      if (actorY !== undefined && box.maxY <= actorY + STEP_UP_HEIGHT) continue;
+
       const closestX = Math.max(box.minX, Math.min(px, box.maxX));
       const closestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
       const dx = px - closestX;
@@ -153,7 +177,6 @@ export function resolveHorizontalCollisions(
           px += (dx / dist) * overlap;
           pz += (dz / dist) * overlap;
         } else {
-          // Inside AABB fallback: push out along nearest edge
           const leftPen = px - box.minX;
           const rightPen = box.maxX - px;
           const topPen = pz - box.minZ;
@@ -169,6 +192,7 @@ export function resolveHorizontalCollisions(
 
     for (let i = 0; i < world.circles.length; i++) {
       const c = world.circles[i];
+      if (actorY !== undefined && c.maxY <= actorY + STEP_UP_HEIGHT) continue;
       const minD = radius + c.radius;
       const dx = px - c.x;
       const dz = pz - c.z;
@@ -186,6 +210,38 @@ export function resolveHorizontalCollisions(
   res.x = px;
   res.z = pz;
   return res;
+}
+
+/**
+ * Samples the terrain height including any low steppable ledge/curb/planter <= actorY + STEP_UP_HEIGHT.
+ */
+export function sampleSteppableGroundY(
+  x: number,
+  z: number,
+  actorY: number,
+  world: WorldColliders
+): number {
+  let gy = world.groundHeightAt(x, z);
+  const grid = world.spatialGrid;
+  if (grid?.obstacleTopY) {
+    const gx = Math.max(0, Math.min(grid.cols - 1, Math.floor((x - grid.minX) / grid.cellSize)));
+    const gz = Math.max(0, Math.min(grid.rows - 1, Math.floor((z - grid.minZ) / grid.cellSize)));
+    const cid = gz * grid.cols + gx;
+    if (!grid.carGrid?.[cid]) {
+      const topY = grid.obstacleTopY[cid];
+      if (topY > gy && topY <= actorY + STEP_UP_HEIGHT) {
+        gy = topY;
+      }
+    }
+  } else if (world.aabbs.length > 0) {
+    for (let i = 0; i < world.aabbs.length; i++) {
+      const b = world.aabbs[i];
+      if (b.maxY > gy && b.maxY <= actorY + STEP_UP_HEIGHT && x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) {
+        gy = b.maxY;
+      }
+    }
+  }
+  return gy;
 }
 
 /**
@@ -209,16 +265,16 @@ export function resolveActorSeparation(a: MissionaryActor, b: MissionaryActor): 
 }
 
 /**
- * Integrates gravity and smooth curb-height terrain grounding.
+ * Integrates gravity and smooth curb-height terrain step-up grounding.
  */
 export function applyVerticalPhysics(
   actor: MissionaryActor,
   world: WorldColliders,
   dt: number
 ): void {
-  const groundY = world.groundHeightAt(actor.x, actor.z);
+  const groundY = sampleSteppableGroundY(actor.x, actor.z, actor.y, world);
 
-  if (actor.y > groundY + 0.03) {
+  if (actor.y > groundY + 0.03 || actor.vy > 0.01) {
     actor.isGrounded = false;
     actor.vy -= GRAVITY * dt;
     actor.y += actor.vy * dt;
@@ -230,7 +286,7 @@ export function applyVerticalPhysics(
   } else {
     actor.isGrounded = true;
     actor.vy = 0;
-    actor.y = THREE.MathUtils.damp(actor.y, groundY, 22, dt);
+    actor.y = THREE.MathUtils.lerp(actor.y, groundY, Math.min(1, 18 * dt));
   }
 }
 

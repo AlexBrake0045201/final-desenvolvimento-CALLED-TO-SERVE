@@ -201,6 +201,7 @@ export class CalledToServeEngine {
   private player: MissionaryActor | null = null;
   private companion: MissionaryActor | null = null;
   private bicycle: BicycleActor | null = null;
+  private companionBicycle: BicycleActor | null = null;
   private worldColliders: WorldColliders | null = null;
   private atmosphericSky: AtmosphericSkyHandle | null = null;
   private dustMotes: DustMotesHandle | null = null;
@@ -317,6 +318,41 @@ export class CalledToServeEngine {
     isSprinting: false,
     isBraking: false,
   };
+  private companionCyclingTargets: CyclingTargetsWorld = {
+    saddlePos: new THREE.Vector3(),
+    leftAnklePos: new THREE.Vector3(),
+    rightAnklePos: new THREE.Vector3(),
+    leftGripPos: new THREE.Vector3(),
+    rightGripPos: new THREE.Vector3(),
+    leftGripQuat: new THREE.Quaternion(),
+    rightGripQuat: new THREE.Quaternion(),
+    crankAngle: 0,
+    steerAngle: 0,
+    leanAngle: 0,
+    speed: 0,
+    isPedaling: false,
+    isSprinting: false,
+    isBraking: false,
+  };
+  private companionBikeSidePref: 1 | -1 = 1;
+  private companionBikeHopTimer = -1;
+  private bikeSummonAnim = {
+    active: false,
+    elapsed: 0,
+    dur: 0.28,
+    pStartX: 0,
+    pStartZ: 0,
+    pStartYaw: 0,
+    pEndX: 0,
+    pEndZ: 0,
+    pEndYaw: 0,
+    cStartX: 0,
+    cStartZ: 0,
+    cStartYaw: 0,
+    cEndX: 0,
+    cEndZ: 0,
+    cEndYaw: 0,
+  };
   private bikeTransition: {
     phase: 'idle' | 'closing' | 'holding' | 'opening';
     timer: number;
@@ -399,6 +435,12 @@ export class CalledToServeEngine {
     boost: false,
   };
   private readonly bikeInputScratch: BicycleInput = {
+    throttle: 0,
+    steer: 0,
+    sprint: false,
+    brake: false,
+  };
+  private readonly companionBikeInputScratch: BicycleInput = {
     throttle: 0,
     steer: 0,
     sprint: false,
@@ -773,7 +815,8 @@ export class CalledToServeEngine {
       loadedMap.colliders,
       this.resourceTracker,
       allowShadows,
-      this.isMobileLite
+      this.isMobileLite,
+      loadedMap.parkedCarShadows
     );
     this.outdoorRoot.add(this.trafficSystem.group);
 
@@ -860,7 +903,7 @@ export class CalledToServeEngine {
     this.companion.syncTransform();
     this.scene.add(this.companion.root);
 
-    // Spawn ONE realistic urban bicycle parked safely near the starting sidewalk/curb
+    // Spawn two realistic urban bicycles parked side-by-side near the starting sidewalk/curb
     const bikeSpawn = this.findClearBikeSpawn(
       playerSpawn.x,
       playerSpawn.z,
@@ -881,6 +924,27 @@ export class CalledToServeEngine {
     this.bicycle.snapToGround(this.worldColliders);
     this.outdoorRoot.add(this.bicycle.root);
 
+    const bRightX = -Math.cos(bikeSpawn.yaw);
+    const bRightZ = Math.sin(bikeSpawn.yaw);
+    let compBikeX = bikeSpawn.x - bRightX * 1.18;
+    let compBikeZ = bikeSpawn.z - bRightZ * 1.18;
+    if (isPointBlocked(compBikeX, compBikeZ, BIKE_COLLISION_RADIUS + 0.14, this.worldColliders)) {
+      compBikeX = bikeSpawn.x + bRightX * 1.18;
+      compBikeZ = bikeSpawn.z + bRightZ * 1.18;
+    }
+    this.companionBicycle = new BicycleActor(
+      compBikeX,
+      compBikeZ,
+      bikeSpawn.yaw,
+      contactShadowTex,
+      maxAniso,
+      this.resourceTracker,
+      this.isMobileLite,
+      0x5a1e2e
+    );
+    this.companionBicycle.snapToGround(this.worldColliders);
+    this.outdoorRoot.add(this.companionBicycle.root);
+
     // Street Pedestrian Spawner ("Amigos da Igreja") reusing Elder humanoid mesh
     this.pedestrianSystem = new PedestrianSpawnerSystem(
       assets,
@@ -898,10 +962,12 @@ export class CalledToServeEngine {
       this.player?.dispose();
       this.companion?.dispose();
       this.bicycle?.dispose();
+      this.companionBicycle?.dispose();
       this.pedestrianSystem?.dispose();
       this.player = null;
       this.companion = null;
       this.bicycle = null;
+      this.companionBicycle = null;
       this.pedestrianSystem = null;
     });
 
@@ -1476,6 +1542,14 @@ export class CalledToServeEngine {
       this.bicycle.leanAngle = -0.075;
       this.bicycle.syncVisualTransforms();
       this.player.exitBikePose();
+      if (this.companionBicycle) {
+        this.companionBicycle.speed = 0;
+        this.companionBicycle.isRiding = false;
+        this.companionBicycle.isPedaling = false;
+        this.companionBicycle.leanAngle = -0.075;
+        this.companionBicycle.syncVisualTransforms();
+        this.companion.exitBikePose();
+      }
     }
     const yaw = door.facingYaw ?? this.player.yaw;
     const outX = door.x + Math.sin(yaw) * 1.9;
@@ -1787,10 +1861,16 @@ export class CalledToServeEngine {
     }
 
     if (this.player && this.companion && this.worldColliders) {
+      this.bikeSummonAnim.active = false;
+      this.companionBikeHopTimer = -1;
       if (this.isRidingBike && this.bicycle) {
         this.isRidingBike = false;
         this.bicycle.isRiding = false;
         this.player.exitBikePose();
+        if (this.companionBicycle) {
+          this.companionBicycle.isRiding = false;
+          this.companion.exitBikePose();
+        }
       }
       this.player.x = this.playerSpawnPos.x;
       this.player.z = this.playerSpawnPos.z;
@@ -1798,6 +1878,7 @@ export class CalledToServeEngine {
       this.player.y = this.worldColliders.groundHeightAt(this.player.x, this.player.z);
       this.player.vx = 0;
       this.player.vz = 0;
+      this.player.vy = 0;
       this.player.syncTransform();
 
       this.companion.x = this.companionSpawnPos.x;
@@ -1806,6 +1887,7 @@ export class CalledToServeEngine {
       this.companion.y = this.worldColliders.groundHeightAt(this.companion.x, this.companion.z);
       this.companion.vx = 0;
       this.companion.vz = 0;
+      this.companion.vy = 0;
       this.companion.syncTransform();
 
       if (this.bicycle) {
@@ -1822,6 +1904,22 @@ export class CalledToServeEngine {
         this.bicycle.yaw = bikeSpawn.yaw;
         this.bicycle.speed = 0;
         this.bicycle.snapToGround(this.worldColliders);
+
+        if (this.companionBicycle) {
+          const rx = -Math.cos(bikeSpawn.yaw);
+          const rz = Math.sin(bikeSpawn.yaw);
+          let cx = bikeSpawn.x - rx * 1.18;
+          let cz = bikeSpawn.z - rz * 1.18;
+          if (isPointBlocked(cx, cz, BIKE_COLLISION_RADIUS + 0.14, this.worldColliders)) {
+            cx = bikeSpawn.x + rx * 1.18;
+            cz = bikeSpawn.z + rz * 1.18;
+          }
+          this.companionBicycle.x = cx;
+          this.companionBicycle.z = cz;
+          this.companionBicycle.yaw = bikeSpawn.yaw;
+          this.companionBicycle.speed = 0;
+          this.companionBicycle.snapToGround(this.worldColliders);
+        }
       }
 
       this.thirdPersonCam.snapBehind(
@@ -1974,6 +2072,22 @@ export class CalledToServeEngine {
         this.bicycle.yaw = bikeSpawn.yaw;
         this.bicycle.speed = 0;
         this.bicycle.snapToGround(this.worldColliders);
+
+        if (this.companionBicycle) {
+          const rx = -Math.cos(bikeSpawn.yaw);
+          const rz = Math.sin(bikeSpawn.yaw);
+          let cx = bikeSpawn.x - rx * 1.18;
+          let cz = bikeSpawn.z - rz * 1.18;
+          if (isPointBlocked(cx, cz, BIKE_COLLISION_RADIUS + 0.14, this.worldColliders)) {
+            cx = bikeSpawn.x + rx * 1.18;
+            cz = bikeSpawn.z + rz * 1.18;
+          }
+          this.companionBicycle.x = cx;
+          this.companionBicycle.z = cz;
+          this.companionBicycle.yaw = bikeSpawn.yaw;
+          this.companionBicycle.speed = 0;
+          this.companionBicycle.snapToGround(this.worldColliders);
+        }
       }
 
       this.thirdPersonCam.snapBehind(
@@ -2248,9 +2362,167 @@ export class CalledToServeEngine {
     };
   }
 
+  public triggerJump(): boolean {
+    if (
+      !this.player ||
+      !this.companion ||
+      this.titleActive ||
+      this.inputPaused ||
+      this.photoModeActive ||
+      this.isDialogueActive() ||
+      this.bikeTransition.phase !== 'idle' ||
+      this.sceneFade.phase !== 'idle'
+    ) {
+      return false;
+    }
+    if (
+      (this.sceneMode === 'house_interior' && this.seatedAtLessonChairs) ||
+      this.sceneMode === 'baptism_room'
+    ) {
+      return false;
+    }
+
+    if (this.isRidingBike && this.bicycle) {
+      if (this.bicycle.triggerBunnyHop()) {
+        if (this.companionBicycle?.isRiding) {
+          this.companionBikeHopTimer = 0.15 + Math.random() * 0.10;
+        }
+        return true;
+      }
+      return false;
+    }
+
+    if (this.player.triggerJump(5.1)) {
+      if (this.sceneMode === 'outdoor') {
+        this.companionAI.scheduleJump(0.15 + Math.random() * 0.10);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  public summonBicycles(): boolean {
+    if (
+      this.sceneMode !== 'outdoor' ||
+      !this.player ||
+      !this.companion ||
+      !this.bicycle ||
+      !this.companionBicycle ||
+      !this.worldColliders ||
+      this.titleActive ||
+      this.inputPaused ||
+      this.photoModeActive ||
+      this.isDialogueActive() ||
+      this.isRidingBike ||
+      this.bikeTransition.phase !== 'idle' ||
+      this.sceneFade.phase !== 'idle'
+    ) {
+      return false;
+    }
+
+    const world = this.worldColliders;
+    const px = this.player.x;
+    const py = this.player.y;
+    const pz = this.player.z;
+    const pyaw = this.player.yaw;
+    const fwdX = Math.sin(pyaw);
+    const fwdZ = Math.cos(pyaw);
+    const rightX = -Math.cos(pyaw);
+    const rightZ = Math.sin(pyaw);
+
+    const isBikeSpotClear = (bx: number, bz: number, yaw: number): boolean => {
+      const fx = Math.sin(yaw);
+      const fz = Math.cos(yaw);
+      if (
+        isPointBlocked(bx, bz, 0.48, world, py) ||
+        isPointBlocked(bx + fx * 0.45, bz + fz * 0.45, 0.34, world, py) ||
+        isPointBlocked(bx - fx * 0.45, bz - fz * 0.45, 0.34, world, py)
+      ) {
+        return false;
+      }
+      if (this.trafficSystem?.isPointNearVehicle(bx, bz, 0.55)) {
+        return false;
+      }
+      if (Math.hypot(bx - px, bz - pz) < 0.95) return false;
+      if (Math.hypot(bx - this.companion!.x, bz - this.companion!.z) < 0.85) return false;
+      return true;
+    };
+
+    const candidates = [
+      {
+        px: px + rightX * 1.45 + fwdX * 0.65,
+        pz: pz + rightZ * 1.45 + fwdZ * 0.65,
+        pyaw,
+        cx: px + rightX * 2.55 + fwdX * 0.65,
+        cz: pz + rightZ * 2.55 + fwdZ * 0.65,
+        cyaw: pyaw,
+      },
+      {
+        px: px - rightX * 1.45 + fwdX * 0.65,
+        pz: pz - rightZ * 1.45 + fwdZ * 0.65,
+        pyaw,
+        cx: px - rightX * 2.55 + fwdX * 0.65,
+        cz: pz - rightZ * 2.55 + fwdZ * 0.65,
+        cyaw: pyaw,
+      },
+      {
+        px: px + fwdX * 1.85 + rightX * 0.58,
+        pz: pz + fwdZ * 1.85 + rightZ * 0.58,
+        pyaw: pyaw + Math.PI * 0.5,
+        cx: px + fwdX * 1.85 - rightX * 0.58,
+        cz: pz + fwdZ * 1.85 - rightZ * 0.58,
+        cyaw: pyaw + Math.PI * 0.5,
+      },
+      {
+        px: px + fwdX * 1.55 + rightX * 0.55,
+        pz: pz + fwdZ * 1.55 + rightZ * 0.55,
+        pyaw,
+        cx: px + fwdX * 1.55 - rightX * 0.55,
+        cz: pz + fwdZ * 1.55 - rightZ * 0.55,
+        cyaw: pyaw,
+      },
+    ];
+
+    let chosen = candidates[candidates.length - 1];
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      if (
+        isBikeSpotClear(cand.px, cand.pz, cand.pyaw) &&
+        isBikeSpotClear(cand.cx, cand.cz, cand.cyaw)
+      ) {
+        chosen = cand;
+        break;
+      }
+    }
+
+    this.bicycle.speed = 0;
+    this.companionBicycle.speed = 0;
+    this.bikeSummonAnim.active = true;
+    this.bikeSummonAnim.elapsed = 0;
+    this.bikeSummonAnim.dur = 0.28;
+    this.bikeSummonAnim.pStartX = this.bicycle.x;
+    this.bikeSummonAnim.pStartZ = this.bicycle.z;
+    this.bikeSummonAnim.pStartYaw = this.bicycle.yaw;
+    this.bikeSummonAnim.pEndX = chosen.px;
+    this.bikeSummonAnim.pEndZ = chosen.pz;
+    this.bikeSummonAnim.pEndYaw = chosen.pyaw;
+    this.bikeSummonAnim.cStartX = this.companionBicycle.x;
+    this.bikeSummonAnim.cStartZ = this.companionBicycle.z;
+    this.bikeSummonAnim.cStartYaw = this.companionBicycle.yaw;
+    this.bikeSummonAnim.cEndX = chosen.cx;
+    this.bikeSummonAnim.cEndZ = chosen.cz;
+    this.bikeSummonAnim.cEndYaw = chosen.cyaw;
+
+    this.audio.unlock();
+    this.audio.playBikeBellSound();
+    return true;
+  }
+
   private tryToggleBicycle(): void {
     if (!this.player || !this.bicycle || !this.worldColliders) return;
     if (this.bikeTransition.phase !== 'idle') return;
+    this.bikeSummonAnim.active = false;
+    this.companionBikeHopTimer = -1;
 
     if (this.isRidingBike) {
       this.bikeTransition = {
@@ -2279,6 +2551,8 @@ export class CalledToServeEngine {
     if (!this.player || !this.bicycle || !this.worldColliders) return;
     const player = this.player;
     const bike = this.bicycle;
+    const companion = this.companion;
+    const cBike = this.companionBicycle;
     const world = this.worldColliders;
 
     if (this.bikeTransition.targetMount) {
@@ -2308,6 +2582,53 @@ export class CalledToServeEngine {
       player.cyclingTargets = this.cyclingTargets;
       player.updateAnimation(0, 0, false, this.elapsedTime);
 
+      if (companion && cBike) {
+        // Place companion bike neatly in pair formation if parked far away
+        const distBetween = Math.hypot(cBike.x - bike.x, cBike.z - bike.z);
+        if (distBetween > 3.6 || distBetween < 0.85) {
+          const rightX = -Math.cos(bike.yaw);
+          const rightZ = Math.sin(bike.yaw);
+          const fwdX = Math.sin(bike.yaw);
+          const fwdZ = Math.cos(bike.yaw);
+          const candX = bike.x + rightX * 1.25 - fwdX * 1.4;
+          const candZ = bike.z + rightZ * 1.25 - fwdZ * 1.4;
+          const altX = bike.x - rightX * 1.25 - fwdX * 1.4;
+          const altZ = bike.z - rightZ * 1.25 - fwdZ * 1.4;
+          if (!isPointBlocked(candX, candZ, 0.5, world, bike.y)) {
+            cBike.x = candX;
+            cBike.z = candZ;
+            cBike.yaw = bike.yaw;
+          } else if (!isPointBlocked(altX, altZ, 0.5, world, bike.y)) {
+            cBike.x = altX;
+            cBike.z = altZ;
+            cBike.yaw = bike.yaw;
+          }
+        }
+        cBike.speed = 0;
+        cBike.steerAngle = 0;
+        cBike.leanAngle = 0;
+        cBike.isRiding = true;
+        cBike.isPedaling = false;
+        cBike.isBraking = false;
+        cBike.snapToGround(world);
+
+        companion.vx = 0;
+        companion.vz = 0;
+        companion.vy = 0;
+        companion.isRidingBike = true;
+        companion.x = cBike.x;
+        companion.y = cBike.y;
+        companion.z = cBike.z;
+        companion.yaw = cBike.yaw;
+
+        cBike.leanGroup.getWorldPosition(companion.root.position);
+        cBike.leanGroup.getWorldQuaternion(companion.root.quaternion);
+
+        cBike.fillCyclingTargets(this.companionCyclingTargets);
+        companion.cyclingTargets = this.companionCyclingTargets;
+        companion.updateAnimation(0, 0, false, this.elapsedTime);
+      }
+
       this.thirdPersonCam.snapBehind(bike.yaw, bike.x, bike.y, bike.z, world, true);
     } else {
       this.isRidingBike = false;
@@ -2328,6 +2649,26 @@ export class CalledToServeEngine {
       player.vy = 0;
       player.exitBikePose();
       player.syncTransform();
+
+      if (companion && cBike) {
+        cBike.speed = 0;
+        cBike.isRiding = false;
+        cBike.isPedaling = false;
+        cBike.isBraking = false;
+        cBike.leanAngle = -0.075;
+        cBike.syncVisualTransforms();
+
+        const cDismount = cBike.findSafeDismountPoint(world);
+        companion.x = cDismount.x;
+        companion.z = cDismount.z;
+        companion.yaw = cDismount.yaw;
+        companion.y = world.groundHeightAt(cDismount.x, cDismount.z);
+        companion.vx = 0;
+        companion.vz = 0;
+        companion.vy = 0;
+        companion.exitBikePose();
+        companion.syncTransform();
+      }
 
       this.thirdPersonCam.snapBehind(player.yaw, player.x, player.y, player.z, world, false);
     }
@@ -2578,6 +2919,11 @@ export class CalledToServeEngine {
         this.cycleCameraPerspective();
       } else if (e.code === 'KeyQ' && !e.repeat) {
         this.triggerMentalPrayer();
+      } else if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        this.triggerJump();
+      } else if (e.code === 'KeyB' && !e.repeat) {
+        this.summonBicycles();
       }
       this.keys.add(e.code);
     };
@@ -2997,7 +3343,8 @@ export class CalledToServeEngine {
       player.z + player.vz * dt,
       ACTOR_RADIUS,
       world,
-      this.collisionScratch
+      this.collisionScratch,
+      player.y
     );
     player.x = resolved.x;
     player.z = resolved.z;
@@ -3104,7 +3451,7 @@ export class CalledToServeEngine {
         this.keys.has('ShiftLeft') ||
         this.keys.has('ShiftRight') ||
         this.touchSprint;
-      input.brake = this.keys.has('Space') || this.touchBrake;
+      input.brake = this.touchBrake;
       if (Math.abs(input.throttle) > 0.05 || Math.abs(input.steer) > 0.05) {
         this.thirdPersonCam.resetIdleOrbit();
       }
@@ -3116,7 +3463,7 @@ export class CalledToServeEngine {
     player.y = bike.y;
     player.z = bike.z;
     player.yaw = bike.yaw;
-    player.isGrounded = true;
+    player.isGrounded = bike.isGrounded;
 
     bike.leanGroup.getWorldPosition(player.root.position);
     bike.leanGroup.getWorldQuaternion(player.root.quaternion);
@@ -3126,6 +3473,139 @@ export class CalledToServeEngine {
     const absSpeed = Math.abs(bike.speed);
     const isSprinting = input.sprint && absSpeed > 8.6;
     player.updateAnimation(dt, absSpeed, isSprinting, this.elapsedTime);
+
+    // Companion bicycle pair-riding AI (side-by-side / staggered formation + synced bunny hops)
+    if (this.companion && this.companionBicycle && this.companionBicycle.isRiding) {
+      const cBike = this.companionBicycle;
+      const comp = this.companion;
+
+      if (this.companionBikeHopTimer > 0) {
+        this.companionBikeHopTimer -= dt;
+        if (this.companionBikeHopTimer <= 0) {
+          this.companionBikeHopTimer = -1;
+          cBike.triggerBunnyHop();
+        }
+      }
+
+      const fwdX = Math.sin(bike.yaw);
+      const fwdZ = Math.cos(bike.yaw);
+      const rightX = -Math.cos(bike.yaw);
+      const rightZ = Math.sin(bike.yaw);
+
+      const prefTx = bike.x + rightX * (1.28 * this.companionBikeSidePref) - fwdX * 1.75;
+      const prefTz = bike.z + rightZ * (1.28 * this.companionBikeSidePref) - fwdZ * 1.75;
+      const altTx = bike.x - rightX * (1.28 * this.companionBikeSidePref) - fwdX * 1.75;
+      const altTz = bike.z - rightZ * (1.28 * this.companionBikeSidePref) - fwdZ * 1.75;
+
+      let targetX = prefTx;
+      let targetZ = prefTz;
+      if (
+        isPointBlocked(prefTx, prefTz, 0.52, world, bike.y) &&
+        !isPointBlocked(altTx, altTz, 0.52, world, bike.y)
+      ) {
+        this.companionBikeSidePref = (this.companionBikeSidePref === 1 ? -1 : 1) as 1 | -1;
+        targetX = altTx;
+        targetZ = altTz;
+      }
+
+      const cInput = this.companionBikeInputScratch;
+      cInput.throttle = 0;
+      cInput.steer = 0;
+      cInput.sprint = false;
+      cInput.brake = false;
+
+      if (!freezeInput) {
+        const dx = targetX - cBike.x;
+        const dz = targetZ - cBike.z;
+        const distToSlot = Math.hypot(dx, dz);
+
+        // If very far behind (e.g. after tight alley), gently bring closer
+        if (distToSlot > 18) {
+          cBike.x = bike.x - fwdX * 2.4;
+          cBike.z = bike.z - fwdZ * 2.4;
+          cBike.yaw = bike.yaw;
+          cBike.speed = Math.max(0, bike.speed * 0.85);
+          cBike.snapToGround(world);
+        }
+
+        const cFwdX = Math.sin(cBike.yaw);
+        const cFwdZ = Math.cos(cBike.yaw);
+        const cRightX = -Math.cos(cBike.yaw);
+        const cRightZ = Math.sin(cBike.yaw);
+
+        const desiredYaw =
+          distToSlot > 1.35
+            ? Math.atan2(dx, dz)
+            : bike.yaw;
+        let yawErr = ((desiredYaw - cBike.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (yawErr < -Math.PI) yawErr += Math.PI * 2;
+
+        // Lateral correction into target slot + whisker avoidance
+        const latErr = dx * cRightX + dz * cRightZ;
+        let steerCmd = THREE.MathUtils.clamp(yawErr * 1.65 - latErr * 0.35, -1, 1);
+
+        const whiskerX = cBike.x + cFwdX * 1.8;
+        const whiskerZ = cBike.z + cFwdZ * 1.8;
+        if (isPointBlocked(whiskerX, whiskerZ, 0.48, world, cBike.y)) {
+          const leftClear = !isPointBlocked(
+            whiskerX + cRightX * 0.9,
+            whiskerZ + cRightZ * 0.9,
+            0.42,
+            world,
+            cBike.y
+          );
+          steerCmd = leftClear ? 0.85 : -0.85;
+        }
+        cInput.steer = steerCmd;
+
+        const fwdErr = dx * cFwdX + dz * cFwdZ;
+        if (Math.abs(bike.speed) < 0.35 && distToSlot < 2.2) {
+          cInput.brake = true;
+        } else if (fwdErr > 0.7 || distToSlot > 3.2) {
+          cInput.throttle = 1;
+          cInput.sprint = input.sprint || distToSlot > 3.6;
+        } else if (bike.speed > 0.6 && fwdErr > -0.6) {
+          cInput.throttle = THREE.MathUtils.clamp((bike.speed - cBike.speed) * 0.45 + 0.55, 0, 1);
+          cInput.sprint = input.sprint;
+        } else if (fwdErr < -1.1 && cBike.speed > 1.0) {
+          cInput.brake = true;
+        }
+      } else {
+        cInput.brake = true;
+      }
+
+      cBike.update(dt, cInput, world, true);
+
+      // Soft mutual separation so the two bikes never clip into each other
+      const sepDx = cBike.x - bike.x;
+      const sepDz = cBike.z - bike.z;
+      const sepDist = Math.hypot(sepDx, sepDz);
+      if (sepDist > 0.001 && sepDist < 1.02) {
+        const push = (1.02 - sepDist) * 0.65;
+        cBike.x += (sepDx / sepDist) * push;
+        cBike.z += (sepDz / sepDist) * push;
+        cBike.syncVisualTransforms();
+      }
+
+      comp.x = cBike.x;
+      comp.y = cBike.y;
+      comp.z = cBike.z;
+      comp.yaw = cBike.yaw;
+      comp.isGrounded = cBike.isGrounded;
+
+      cBike.leanGroup.getWorldPosition(comp.root.position);
+      cBike.leanGroup.getWorldQuaternion(comp.root.quaternion);
+
+      cBike.fillCyclingTargets(this.companionCyclingTargets);
+      comp.cyclingTargets = this.companionCyclingTargets;
+      const cAbsSpeed = Math.abs(cBike.speed);
+      comp.updateAnimation(
+        dt,
+        cAbsSpeed,
+        cInput.sprint && cAbsSpeed > 8.6,
+        this.elapsedTime
+      );
+    }
 
     return isSprinting;
   }
@@ -3235,6 +3715,7 @@ export class CalledToServeEngine {
         const clockSnap = this.dayCycle?.update(dt, this.player.x, this.player.z, true);
         const nf = clockSnap?.nightFactor ?? 0;
         this.bicycle?.setHeadlightIntensity(nf);
+        this.companionBicycle?.setHeadlightIntensity(nf);
         this.trafficSystem?.update(
           dt,
           this.player.x,
@@ -3323,6 +3804,7 @@ export class CalledToServeEngine {
         }
         const nf = clockSnap?.nightFactor ?? 0;
         this.bicycle?.setHeadlightIntensity(nf);
+        this.companionBicycle?.setHeadlightIntensity(nf);
 
         this.audio.updateListenerAndEnvironment(
           this.camera.position.x,
@@ -3495,7 +3977,8 @@ export class CalledToServeEngine {
                     nz,
                     ACTOR_RADIUS,
                     this.worldColliders,
-                    this.collisionScratch
+                    this.collisionScratch,
+                    this.player.y
                   );
                   this.player.x = sep.x;
                   this.player.z = sep.z;
@@ -3528,14 +4011,71 @@ export class CalledToServeEngine {
             isSprinting = this.updatePlayer(dt);
           }
 
-          if (this.bicycle) {
-            this.bicycle.update(
-              dt,
-              this.parkedBikeInput,
-              this.worldColliders,
-              false
+          if (this.bikeSummonAnim.active && this.bicycle && this.companionBicycle) {
+            this.bikeSummonAnim.elapsed += dt;
+            const t = Math.min(1, this.bikeSummonAnim.elapsed / this.bikeSummonAnim.dur);
+            const eased = 1 - Math.pow(1 - t, 3);
+            this.bicycle.x = THREE.MathUtils.lerp(
+              this.bikeSummonAnim.pStartX,
+              this.bikeSummonAnim.pEndX,
+              eased
             );
-            this.resolveActorBikeSeparation(this.player, this.bicycle);
+            this.bicycle.z = THREE.MathUtils.lerp(
+              this.bikeSummonAnim.pStartZ,
+              this.bikeSummonAnim.pEndZ,
+              eased
+            );
+            this.bicycle.yaw = dampAngle(this.bicycle.yaw, this.bikeSummonAnim.pEndYaw, 18, dt);
+            this.bicycle.snapToGround(this.worldColliders);
+
+            this.companionBicycle.x = THREE.MathUtils.lerp(
+              this.bikeSummonAnim.cStartX,
+              this.bikeSummonAnim.cEndX,
+              eased
+            );
+            this.companionBicycle.z = THREE.MathUtils.lerp(
+              this.bikeSummonAnim.cStartZ,
+              this.bikeSummonAnim.cEndZ,
+              eased
+            );
+            this.companionBicycle.yaw = dampAngle(
+              this.companionBicycle.yaw,
+              this.bikeSummonAnim.cEndYaw,
+              18,
+              dt
+            );
+            this.companionBicycle.snapToGround(this.worldColliders);
+
+            if (t >= 1) {
+              this.bicycle.x = this.bikeSummonAnim.pEndX;
+              this.bicycle.z = this.bikeSummonAnim.pEndZ;
+              this.bicycle.yaw = this.bikeSummonAnim.pEndYaw;
+              this.bicycle.snapToGround(this.worldColliders);
+              this.companionBicycle.x = this.bikeSummonAnim.cEndX;
+              this.companionBicycle.z = this.bikeSummonAnim.cEndZ;
+              this.companionBicycle.yaw = this.bikeSummonAnim.cEndYaw;
+              this.companionBicycle.snapToGround(this.worldColliders);
+              this.bikeSummonAnim.active = false;
+            }
+          } else {
+            if (this.bicycle) {
+              this.bicycle.update(
+                dt,
+                this.parkedBikeInput,
+                this.worldColliders,
+                false
+              );
+              this.resolveActorBikeSeparation(this.player, this.bicycle);
+            }
+            if (this.companionBicycle) {
+              this.companionBicycle.update(
+                dt,
+                this.parkedBikeInput,
+                this.worldColliders,
+                false
+              );
+              this.resolveActorBikeSeparation(this.player, this.companionBicycle);
+            }
           }
         }
 
@@ -3552,7 +4092,7 @@ export class CalledToServeEngine {
           const compSide = -this.dialogueSide; // stand on the side opposite the OTS camera
           let slotX = this.player.x + rightX * (compSide * 0.86) - fwdX * 0.14;
           let slotZ = this.player.z + rightZ * (compSide * 0.86) - fwdZ * 0.14;
-          if (isPointBlocked(slotX, slotZ, ACTOR_RADIUS + 0.12, this.worldColliders)) {
+          if (isPointBlocked(slotX, slotZ, ACTOR_RADIUS + 0.12, this.worldColliders, this.player.y)) {
             slotX = this.player.x + rightX * (compSide * 0.65) - fwdX * 0.45;
             slotZ = this.player.z + rightZ * (compSide * 0.65) - fwdZ * 0.45;
           }
@@ -3589,21 +4129,25 @@ export class CalledToServeEngine {
           }
         }
 
-        this.companionAI.update(
-          this.companion,
-          this.player,
-          this.worldColliders,
-          dt,
-          this.elapsedTime,
-          this.companionLookTarget,
-          activeDialogueCompanionPose
-        );
-
         if (!this.isRidingBike) {
+          this.companionAI.update(
+            this.companion,
+            this.player,
+            this.worldColliders,
+            dt,
+            this.elapsedTime,
+            this.companionLookTarget,
+            activeDialogueCompanionPose
+          );
+
           resolveActorSeparation(this.player, this.companion);
           if (this.bicycle) {
             this.resolveActorBikeSeparation(this.player, this.bicycle);
             this.resolveActorBikeSeparation(this.companion, this.bicycle);
+          }
+          if (this.companionBicycle) {
+            this.resolveActorBikeSeparation(this.player, this.companionBicycle);
+            this.resolveActorBikeSeparation(this.companion, this.companionBicycle);
           }
           if (this.trafficSystem) {
             this.collisionScratch.x = this.player.x;
@@ -3617,33 +4161,32 @@ export class CalledToServeEngine {
             this.player.z,
             ACTOR_RADIUS,
             this.worldColliders,
-            this.collisionScratch
+            this.collisionScratch,
+            this.player.y
           );
           this.player.x = pRes.x;
           this.player.z = pRes.z;
           this.player.syncTransform();
-        } else if (this.bicycle) {
-          // Keep companion clear of the moving bicycle frame
-          this.resolveActorBikeSeparation(this.companion, this.bicycle);
-        }
 
-        if (this.trafficSystem) {
-          this.collisionScratch.x = this.companion.x;
-          this.collisionScratch.z = this.companion.z;
-          this.trafficSystem.resolveActorVehicleSeparation(this.collisionScratch, ACTOR_RADIUS);
-          this.companion.x = this.collisionScratch.x;
-          this.companion.z = this.collisionScratch.z;
+          if (this.trafficSystem) {
+            this.collisionScratch.x = this.companion.x;
+            this.collisionScratch.z = this.companion.z;
+            this.trafficSystem.resolveActorVehicleSeparation(this.collisionScratch, ACTOR_RADIUS);
+            this.companion.x = this.collisionScratch.x;
+            this.companion.z = this.collisionScratch.z;
+          }
+          const cRes = resolveHorizontalCollisions(
+            this.companion.x,
+            this.companion.z,
+            ACTOR_RADIUS,
+            this.worldColliders,
+            this.collisionScratch,
+            this.companion.y
+          );
+          this.companion.x = cRes.x;
+          this.companion.z = cRes.z;
+          this.companion.syncTransform();
         }
-        const cRes = resolveHorizontalCollisions(
-          this.companion.x,
-          this.companion.z,
-          ACTOR_RADIUS,
-          this.worldColliders,
-          this.collisionScratch
-        );
-        this.companion.x = cRes.x;
-        this.companion.z = cRes.z;
-        this.companion.syncTransform();
 
         if (this.bicycle) {
           const distToBike = Math.hypot(
@@ -3770,6 +4313,7 @@ export class CalledToServeEngine {
           );
         }
         this.bicycle?.setHeadlightIntensity(nf);
+        this.companionBicycle?.setHeadlightIntensity(nf);
         if (!this.inputPaused) {
           this.trafficSystem?.update(
             dt,
@@ -3829,6 +4373,8 @@ export class CalledToServeEngine {
             isRidingBike: this.isRidingBike,
             dayClock: clockSnap,
             missionMarkers: this.missionLoop.getMapMarkers(),
+            gpsRoute: this.gpsGuide?.getRoutePoints(),
+            gpsIsBaptism: this.gpsGuide?.isBaptismTarget(),
           });
         }
       }

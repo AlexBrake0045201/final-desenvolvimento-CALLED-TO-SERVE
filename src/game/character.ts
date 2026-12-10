@@ -326,6 +326,7 @@ export class MissionaryActor {
   public isSeated = false;
   public cyclingTargets: CyclingTargetsWorld | null = null;
   private seatHeight = 0.46;
+  private jumpCooldown = 0;
 
   private prevYaw: number;
   private prevSpeed = 0;
@@ -1051,6 +1052,16 @@ export class MissionaryActor {
     return this.currentGaitPhase;
   }
 
+  public triggerJump(velocity = 5.1): boolean {
+    if (!this.isGrounded || this.isSeated || this.isRidingBike || this.jumpCooldown > 0) {
+      return false;
+    }
+    this.vy = velocity;
+    this.isGrounded = false;
+    this.jumpCooldown = 0.45;
+    return true;
+  }
+
   public exitBikePose(): void {
     this.isRidingBike = false;
     this.cyclingTargets = null;
@@ -1119,6 +1130,7 @@ export class MissionaryActor {
     partnerPos?: THREE.Vector3
   ): void {
     this.speed = horizontalSpeed;
+    this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
 
     // Update automatic eyelid blinking on every frame (both on foot and on bicycle)
     this.updateAutomaticBlinking(dt);
@@ -1373,6 +1385,14 @@ export class MissionaryActor {
     // Layered organic turning (Head/Eyes -> Shoulders/Torso -> Hips/Steps)
     this.applyHeadLookAt(dt, lookTarget, wIdle, turnIntentYaw);
 
+    if (!this.isGrounded) {
+      const airLift = THREE.MathUtils.clamp(this.vy * 0.055, -0.18, 0.38);
+      if (this.cyclingRig.leftUpLeg) this.cyclingRig.leftUpLeg.rotation.x -= 0.24 + airLift * 0.35;
+      if (this.cyclingRig.leftLeg) this.cyclingRig.leftLeg.rotation.x += 0.42 + airLift * 0.45;
+      if (this.cyclingRig.rightUpLeg) this.cyclingRig.rightUpLeg.rotation.x -= 0.14 + airLift * 0.2;
+      if (this.cyclingRig.rightLeg) this.cyclingRig.rightLeg.rotation.x += 0.24 + airLift * 0.3;
+    }
+
     // Sync transform before Foot IK so world floor queries use exact actor XZ & Y
     this.syncTransform();
 
@@ -1393,7 +1413,12 @@ export class MissionaryActor {
 
     // Project grounded body + per-foot multiplicative contact shadows onto real terrain elevation
     const groundFloorY = world ? world.groundHeightAt(this.x, this.z) : this.y;
-    this.contactShadow.position.y = THREE.MathUtils.clamp(groundFloorY - this.y, -0.35, 0.35) + 0.012;
+    const heightAboveFloor = Math.max(0, this.y - groundFloorY);
+    this.contactShadow.position.y = THREE.MathUtils.clamp(groundFloorY - this.y, -1.6, 0.45) + 0.012;
+    const airShadowScale = this.isGrounded
+      ? 1.0
+      : THREE.MathUtils.clamp(1.0 - heightAboveFloor * 0.38, 0.55, 1.0);
+    this.contactShadow.scale.setScalar(airShadowScale);
 
     if (this.footIK.hasValidFootCoords) {
       const cosYaw = Math.cos(this.yaw);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ResourceTracker } from './core/ResourceTracker';
 import { getCachedContactShadowMaterial, getSharedUniformPbrPack } from './materials/pbrCache';
-import { dampAngle, isPointBlocked, resolveHorizontalCollisions } from './physics';
+import { dampAngle, GRAVITY, isPointBlocked, resolveHorizontalCollisions, sampleSteppableGroundY } from './physics';
 import { WorldColliders } from './types';
 
 export const BIKE_WHEEL_RADIUS = 0.345;
@@ -203,6 +203,8 @@ export class BicycleActor {
   public isRiding = false;
   public isPedaling = false;
   public isBraking = false;
+  public vy = 0;
+  public isGrounded = true;
 
   private steeringPivot: THREE.Group;
   private frontWheel: THREE.Group;
@@ -225,6 +227,8 @@ export class BicycleActor {
 
   private kickstandBlend = 1;
   private brakeDive = 0;
+  private hopCooldown = 0;
+  private airPitch = 0;
   private headlightLensMat!: THREE.MeshStandardMaterial;
   private headlightSpot: THREE.SpotLight | null = null;
   private readonly collisionScratch = { x: 0, z: 0 };
@@ -237,7 +241,8 @@ export class BicycleActor {
     contactShadowTex: THREE.Texture,
     maxAnisotropy: number,
     resourceTracker?: ResourceTracker,
-    mobileLite = false
+    mobileLite = false,
+    frameColorHex = 0x1e436e
   ) {
     void contactShadowTex;
     this.x = initialX;
@@ -272,12 +277,12 @@ export class BicycleActor {
       );
     }
 
-    // Classic São Paulo metallic deep navy-cobalt commuter enamel frame
+    // Classic São Paulo metallic enamel frame (navy for Élder 1, burgundy/custom for companion)
     const framePaintMat = trackM(
       mobileLite
-        ? new THREE.MeshLambertMaterial({ color: 0x1e436e })
+        ? new THREE.MeshLambertMaterial({ color: frameColorHex })
         : new THREE.MeshPhysicalMaterial({
-            color: 0x1e436e,
+            color: frameColorHex,
             roughness: 0.28,
             metalness: 0.55,
             clearcoat: 0.85,
@@ -887,8 +892,20 @@ export class BicycleActor {
     this.syncVisualTransforms();
   }
 
+  public triggerBunnyHop(): boolean {
+    if (!this.isRiding || !this.isGrounded || this.hopCooldown > 0) {
+      return false;
+    }
+    this.vy = 4.35;
+    this.isGrounded = false;
+    this.hopCooldown = 0.60;
+    this.airPitch = -0.15;
+    return true;
+  }
+
   public update(dt: number, input: BicycleInput, world: WorldColliders, isOccupied: boolean): void {
     this.isRiding = isOccupied;
+    this.hopCooldown = Math.max(0, this.hopCooldown - dt);
 
     if (isOccupied) {
       // Sample terrain surface: grass/soil (5, 7) has noticeably higher rolling resistance than asphalt/sidewalk
@@ -928,7 +945,7 @@ export class BicycleActor {
         this.speed = THREE.MathUtils.damp(this.speed, maxSpeed, accelLambda, dt);
       } else if (input.throttle < -0.1) {
         if (this.speed > 0.25) {
-          const brakeDecel = isOffroad ? 6.8 : 5.4;
+          const brakeDecel = isOffroad ? 9.0 : 7.8;
           this.speed = Math.max(0, this.speed - brakeDecel * dt);
         } else {
           this.speed = THREE.MathUtils.damp(this.speed, -1.9 * surfaceTopScale, 2.8, dt);
@@ -973,7 +990,7 @@ export class BicycleActor {
       this.leanAngle = THREE.MathUtils.damp(this.leanAngle, -0.075 * this.kickstandBlend, 6, dt);
     }
 
-    // Horizontal motion + multi-point collision resolution (zero-allocation scratch)
+    // Horizontal motion + step-up-aware multi-point collision resolution with smooth wall sliding
     if (Math.abs(this.speed) > 0.001) {
       const fwdX = Math.sin(this.yaw);
       const fwdZ = Math.cos(this.yaw);
@@ -985,7 +1002,8 @@ export class BicycleActor {
         nextZ,
         BIKE_COLLISION_RADIUS,
         world,
-        this.collisionScratch
+        this.collisionScratch,
+        this.y
       );
       let rx = cRes.x;
       let rz = cRes.z;
@@ -997,7 +1015,8 @@ export class BicycleActor {
         frontTipZ,
         0.26,
         world,
-        this.collisionScratch
+        this.collisionScratch,
+        this.y
       );
       rx += fRes.x - frontTipX;
       rz += fRes.z - frontTipZ;
@@ -1009,37 +1028,80 @@ export class BicycleActor {
         rearTipZ,
         0.26,
         world,
-        this.collisionScratch
+        this.collisionScratch,
+        this.y
       );
       rx += bRes.x - rearTipX;
       rz += bRes.z - rearTipZ;
 
-      const movedDist = Math.hypot(rx - this.x, rz - this.z);
+      const dxMoved = rx - this.x;
+      const dzMoved = rz - this.z;
+      const movedDist = Math.hypot(dxMoved, dzMoved);
       const expectedDist = Math.abs(this.speed * dt);
-      if (expectedDist > 0.002 && movedDist < expectedDist * 0.45) {
-        this.speed *= 0.72;
+      if (expectedDist > 0.002 && movedDist < expectedDist * 0.88) {
+        if (movedDist > 0.001 && this.speed > 0.4) {
+          // Gently deflect bicycle heading along wall slide tangent instead of dead-stopping
+          const slideYaw = Math.atan2(dxMoved, dzMoved);
+          this.yaw = dampAngle(this.yaw, slideYaw, 9.0, dt);
+        }
+        if (movedDist < expectedDist * 0.35) {
+          this.speed *= 0.78;
+        } else {
+          this.speed *= 0.96;
+        }
       }
 
       this.x = rx;
       this.z = rz;
     }
 
-    // Terrain elevation & front-rear pitch slope tracking
+    // Terrain step-up elevation, Bunny Hop gravity, & front-rear pitch slope tracking
     const fwdX = Math.sin(this.yaw);
     const fwdZ = Math.cos(this.yaw);
-    const rearY = world.groundHeightAt(
+    const rearY = sampleSteppableGroundY(
       this.x + fwdX * BIKE_REAR_AXLE_Z,
-      this.z + fwdZ * BIKE_REAR_AXLE_Z
+      this.z + fwdZ * BIKE_REAR_AXLE_Z,
+      this.y,
+      world
     );
-    const frontY = world.groundHeightAt(
+    const frontY = sampleSteppableGroundY(
       this.x + fwdX * BIKE_FRONT_AXLE_Z,
-      this.z + fwdZ * BIKE_FRONT_AXLE_Z
+      this.z + fwdZ * BIKE_FRONT_AXLE_Z,
+      this.y,
+      world
     );
     const targetY = (rearY + frontY) * 0.5;
-    this.y = THREE.MathUtils.damp(this.y, targetY, 20, dt);
-    this.rearGroundDeltaY = THREE.MathUtils.clamp(rearY - this.y, -0.25, 0.25);
-    this.frontGroundDeltaY = THREE.MathUtils.clamp(frontY - this.y, -0.25, 0.25);
-    const targetPitch = -Math.atan2(frontY - rearY, BIKE_WHEELBASE) + this.brakeDive;
+
+    if (this.y > targetY + 0.03 || this.vy > 0.01) {
+      this.isGrounded = false;
+      this.vy -= GRAVITY * dt;
+      this.y += this.vy * dt;
+      if (this.y <= targetY) {
+        this.y = targetY;
+        this.vy = 0;
+        this.isGrounded = true;
+      }
+    } else {
+      this.isGrounded = true;
+      this.vy = 0;
+      this.y = THREE.MathUtils.lerp(this.y, targetY, Math.min(1, 18 * dt));
+    }
+
+    const airHeight = Math.max(0, this.y - targetY);
+    this.rearGroundDeltaY = THREE.MathUtils.clamp(rearY - this.y, -0.85, 0.25);
+    this.frontGroundDeltaY = THREE.MathUtils.clamp(frontY - this.y, -0.85, 0.25);
+
+    const shadowScale = Math.max(0.45, 1 - airHeight * 0.45);
+    this.frameShadowMesh.scale.setScalar(shadowScale);
+    this.rearWheelShadowMesh.scale.setScalar(shadowScale);
+    this.frontWheelShadowMesh.scale.setScalar(shadowScale);
+
+    const targetAirPitch = this.isGrounded
+      ? 0
+      : -0.16 * THREE.MathUtils.clamp(this.vy / 4.35, -0.45, 1.0);
+    this.airPitch = THREE.MathUtils.damp(this.airPitch, targetAirPitch, 14, dt);
+
+    const targetPitch = -Math.atan2(frontY - rearY, BIKE_WHEELBASE) + this.brakeDive + this.airPitch;
     this.pitchAngle = THREE.MathUtils.damp(this.pitchAngle, targetPitch, 14, dt);
 
     // Synchronized wheel spin & crankset pedaling
